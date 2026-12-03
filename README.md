@@ -2,7 +2,7 @@
 
 <p align="center">
   <i>
-    <b>Encrypted Delay-Tolerant Amnesic Messenger</b>
+    <b>Anonymous, End-to-End Encrypted, Delay-Tolerant Messenger</b>
   </i>
 </p>
 
