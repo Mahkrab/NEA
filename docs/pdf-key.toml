@@ -1,0 +1,9 @@
+# Paths are relative to docs/. Their order here is their order in NEA.pdf.
+# Add completed evidence as the project develops; plans remain labelled as plans.
+files = [
+  "project/analysis/README.md",
+  "project/design/README.md",
+  "project/infastructure/git/README.md",
+  "project/infastructure/rust/README.md",
+  "project/plan.md",
+]
