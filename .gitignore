@@ -13,3 +13,5 @@ TODO
 AGENTS.md
 /Vayu/target/
 /docs/assets/guidance/
+/compiled/
+/tools/pdf/node_modules/
