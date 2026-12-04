@@ -57,7 +57,7 @@ Old keys must be removed when no longer needed. Encryption does not prevent rest
 
 I will first run two clients and a relay on the same machine. Both clients will remain online during this exchange. I will give each client a separate profile directory and manually exchange public contact information through a trusted channel. This lets me check the client and relay responsibilities before adding registration and offline queues in later milestones.
 
-The exchange is designed to address objectives O01–O05 and O13 in my [analysis](/docs/project/analysis/README.md#objectives-and-success-criteria). The messages below describe my intended behaviour. The current Rust application is a starting point, so these steps and checks still need to be implemented.
+The exchange is designed to address objectives O01–O05 and O13 in my [analysis](/docs/project/analysis/README.md#objectives-and-success-criteria). The first phase is designed to check the in-memory exchange. The profile, relay and command-line workflow below are planned for later phases.
 
 ### Phase 1: in-memory encrypted exchange
 
@@ -188,7 +188,7 @@ The protected profile needs the identity signing key, verified contact keys, pri
 - Reopen a profile using the correct passphrase and continue a conversation. Check that an incorrect passphrase fails and leaves the profile intact.
 - Disconnect a recipient and stop the relay in separate checks. Confirm the sender receives a clear failure or unconfirmed status.
 
-These are planned checks, not test results. The first OpenMLS prototype will establish whether the two-client group setup and message flow work with the library. I will update this design with the actual choices and results as the implementation develops.
+These checks cover the full milestone workflow. The in-memory group setup and message flow were checked in Phase 1.
 
 ## Offline delivery
 
