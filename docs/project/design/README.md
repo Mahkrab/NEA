@@ -188,7 +188,6 @@ The protected profile needs the identity signing key, verified contact keys, pri
 - Reopen a profile using the correct passphrase and continue a conversation. Check that an incorrect passphrase fails and leaves the profile intact.
 - Disconnect a recipient and stop the relay in separate checks. Confirm the sender receives a clear failure or unconfirmed status.
 
-These checks cover the full milestone workflow. The in-memory group setup and message flow were checked in Phase 1.
 
 ## Offline delivery
 
