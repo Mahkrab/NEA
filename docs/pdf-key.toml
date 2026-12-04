@@ -2,8 +2,9 @@
 # Add completed evidence as the project develops; plans remain labelled as plans.
 files = [
   "project/analysis/README.md",
-  "project/design/README.md",
   "project/infastructure/git/README.md",
   "project/infastructure/rust/README.md",
+  "project/design/README.md",
   "project/plan.md",
+  "project/development/milestones/01/README.md",
 ]
