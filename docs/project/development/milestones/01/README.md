@@ -118,3 +118,13 @@ The demo printed both expected messages. Formatting, Clippy and Rustdoc passed. 
 - When saving a group failed, the partial database changes were undone. When saving a received message failed, Vayu returned no message text and I could retry the original message.
 
 I kept this phase to one conversation per profile. The demo still supplies the passphrases and passes the invitations between the two clients. I'll move that into the command-line workflow in a later phase. The running app can read an unlocked profile. I have yet to test what happens after a power cut, restoring an older backup, or running on other platforms, and I haven't tested secure deletion.
+
+## Phase 3: forwarding through a local relay
+
+I gave Bell and Watson separate TCP connections to a relay on `127.0.0.1`. They still use protected profiles and exchange their public signing keys and Watson’s public key package directly. Bell now sends the MLS Welcome through the relay, and both clients use it to send encrypted messages. The relay looks up the destination connection by its routing ID and forwards the bytes. The clients check who they are talking to and handle the MLS messages themselves. [Relay code](/Vayu/src/relay.rs)
+
+TCP gives me a stream of bytes, so I put a four-byte big-endian length at the start of each frame. The frame then has a version byte, a type byte, an eight-byte routing ID and the payload. I capped the payload at 64 KiB. That fits the two-person Welcome and the demo messages comfortably and bounds the memory used to read a single frame. The relay checks the declared length before allocating the payload buffer. [Frame code](/Vayu/src/relay/frame.rs)
+
+I ran `cargo run --locked` from `Vayu/` and saw Watson and Bell print the expected text. My loopback tests checked that the bytes arrived unchanged in both directions, that invalid and oversized frames were rejected, and that a disconnected recipient was reported while the sender could keep using the relay. I also sent an altered ciphertext. The relay accepted it for forwarding, but Watson’s client rejected it and could still decrypt the original. [Loopback tests](/Vayu/tests/relay.rs)
+
+The routing ID and frame type are visible to the relay and sit outside MLS authentication. An acceptance response tells me the relay wrote the frame to the destination socket. Whether the recipient decrypted or read it is still unknown. This is a same-process demo with real loopback connections. The interactive CLI, authenticated mailboxes, offline queueing and remote anonymity are for later phases.

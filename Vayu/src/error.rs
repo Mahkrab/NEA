@@ -1,4 +1,4 @@
-//! Failures reported by client, contact and profile operations.
+//! Failures reported by client, contact, profile and relay operations.
 
 use std::{error::Error as StdError, fmt, io, str::Utf8Error};
 
@@ -49,6 +49,14 @@ pub enum Error {
     ExpectedApplicationMessage,
     /// Authenticated plaintext is not UTF-8. Only the decoding location is retained.
     InvalidMessageText(Utf8Error),
+    /// A relay socket or worker operation failed.
+    RelayIo(io::Error),
+    /// The relay frame was truncated, malformed or used an unsupported version or kind.
+    InvalidRelayFrame,
+    /// The declared or outgoing payload exceeds the relay limit.
+    RelayFrameTooLarge,
+    /// The recipient route is absent or its socket could not be written to.
+    RelayRecipientDisconnected,
     /// The filesystem operation failed.
     Io(io::Error),
     /// An operation on the profile database failed.
@@ -99,6 +107,10 @@ impl fmt::Display for Error {
             Self::WelcomeConversationMismatch => "The Welcome does not match the expected conversation",
             Self::ExpectedApplicationMessage => "Expected an encrypted application message",
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
+            Self::RelayIo(_) => "A relay connection operation failed",
+            Self::InvalidRelayFrame => "Invalid relay frame",
+            Self::RelayFrameTooLarge => "Relay frame exceeds the size limit",
+            Self::RelayRecipientDisconnected => "The recipient is unavailable on the relay",
             Self::Io(_) => "A Vayu file operation failed",
             Self::Database(_) => "A profile database operation failed",
             Self::OpenMls { operation, .. } => return write!(f, "Could not {operation}"),
@@ -120,7 +132,7 @@ impl StdError for Error {
         match self {
             Self::Database(source) | Self::ProfileOpen(source) | Self::ProfileUnlock(source) => Some(source),
             Self::InvalidMessageText(source) => Some(source),
-            Self::Io(source) => Some(source),
+            Self::Io(source) | Self::RelayIo(source) => Some(source),
             Self::OpenMls { source, .. } => Some(source.as_ref()),
             _ => None,
         }
