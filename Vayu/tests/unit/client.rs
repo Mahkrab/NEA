@@ -1,11 +1,47 @@
+//! Checks client authentication and message handling with in-memory storage.
+
+use std::error::Error as _;
+
 use openmls::{
     framing::errors::MessageDecryptionError,
     group::{ProcessMessageError, ValidationError, WelcomeError},
 };
-use openmls_rust_crypto::MemoryStorageError;
+use openmls_rust_crypto::{MemoryStorageError, OpenMlsRustCrypto};
 
 use super::*;
 
+/// ### Helpers for clients backed by in-memory OpenMLS storage
+impl Client<OpenMlsRustCrypto> {
+    /// ### Create a test client with independent in-memory storage
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::OpenMls`] if the identity cannot be generated or stored
+    fn new() -> Result<Self> {
+        Self::create(OpenMlsRustCrypto::default())
+    }
+
+    /// ### Invite a client after checking its expected signing key
+    ///
+    /// #### Arguments
+    ///
+    /// * `key_package` - Encoded package from the recipient
+    /// * `expected_key` - Signing key expected for that recipient
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::ContactKeyChanged`] if the package's signing key differs from the expected key
+    /// * Any error from package validation or conversation creation
+    fn invite(&mut self, key_package: &[u8], expected_key: &[u8]) -> Result<Vec<u8>> {
+        let package = self.validate_package(key_package)?;
+        if package.leaf_node().signature_key().as_slice() != expected_key {
+            return Err(Error::ContactKeyChanged);
+        }
+        self.invite_package(package)
+    }
+}
+
+/// ### Check modified ciphertext is rejected without plaintext
 #[test]
 fn modified_ciphertext_is_rejected_without_plaintext() -> Result<()> {
     let mut sender = Client::new()?;
@@ -17,19 +53,18 @@ fn modified_ciphertext_is_rejected_without_plaintext() -> Result<()> {
     let mut modified = original.clone();
     // The ciphertext is the last field in an MLS PrivateMessage.
     *modified.last_mut().expect("MLS message has bytes") ^= 1;
-    let error = recipient
-        .receive(&modified)
-        .expect_err("modified ciphertext");
+    let error = recipient.receive(&modified).expect_err("modified ciphertext");
     assert!(matches!(
-        error.downcast_ref::<ProcessMessageError<MemoryStorageError>>(),
-        Some(ProcessMessageError::ValidationError(
-            ValidationError::UnableToDecrypt(MessageDecryptionError::AeadError)
-        ))
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<ProcessMessageError<MemoryStorageError>>()),
+        Some(ProcessMessageError::ValidationError(ValidationError::UnableToDecrypt(MessageDecryptionError::AeadError)))
     ));
     assert_eq!(recipient.receive(&original)?, "The original message");
     Ok(())
 }
 
+/// ### Check unrelated client cannot join from welcome
 #[test]
 fn unrelated_client_cannot_join_from_welcome() -> Result<()> {
     let mut sender = Client::new()?;
@@ -38,11 +73,11 @@ fn unrelated_client_cannot_join_from_welcome() -> Result<()> {
     let _unrelated_package = unrelated.key_package()?;
     let welcome = sender.invite(&recipient.key_package()?, recipient.contact_key())?;
 
-    let error = unrelated
-        .join(&welcome, sender.contact_key())
-        .expect_err("unrelated client");
+    let error = unrelated.join(&welcome, sender.contact_key()).expect_err("unrelated client");
     assert!(matches!(
-        error.downcast_ref::<WelcomeError<MemoryStorageError>>(),
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<WelcomeError<MemoryStorageError>>()),
         Some(WelcomeError::NoMatchingKeyPackage)
     ));
     assert!(unrelated.group.is_none());
@@ -50,6 +85,7 @@ fn unrelated_client_cannot_join_from_welcome() -> Result<()> {
     Ok(())
 }
 
+/// ### Check key package with unexpected contact key is rejected
 #[test]
 fn key_package_with_unexpected_contact_key_is_rejected() -> Result<()> {
     let mut sender = Client::new()?;
@@ -59,14 +95,12 @@ fn key_package_with_unexpected_contact_key_is_rejected() -> Result<()> {
     let error = sender
         .invite(&unrelated.key_package()?, recipient.contact_key())
         .expect_err("unexpected contact key");
-    assert_eq!(
-        error.to_string(),
-        "The key package signing key does not match the verified contact"
-    );
+    assert!(matches!(error, Error::ContactKeyChanged));
     assert!(sender.group.is_none());
     Ok(())
 }
 
+/// ### Check welcome from unexpected sender is rejected
 #[test]
 fn welcome_from_unexpected_sender_is_rejected() -> Result<()> {
     let mut sender = Client::new()?;
@@ -77,10 +111,7 @@ fn welcome_from_unexpected_sender_is_rejected() -> Result<()> {
     let error = recipient
         .join(&welcome, expected_sender.contact_key())
         .expect_err("unexpected Welcome sender");
-    assert_eq!(
-        error.to_string(),
-        "The Welcome does not match the expected conversation"
-    );
+    assert!(matches!(error, Error::WelcomeConversationMismatch));
     assert!(recipient.group.is_none());
     Ok(())
 }

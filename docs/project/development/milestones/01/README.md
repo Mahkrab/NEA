@@ -2,7 +2,7 @@
 
 ## Phase 1: in-memory encrypted exchange
 
-I built a small exchange to check how two independent clients can establish a conversation with OpenMLS. Bell and Watson each have their own in-memory client and exchange public setup information and serialised messages. The demonstration runs in one process, with no relay or persistent profiles. The expected public signing keys are supplied directly by the program as stand-ins for keys verified through a trusted channel.
+I started with a small demo to see if Bell and Watson could set up an encrypted conversation and send a message each. Both clients ran in the same process and kept their state in memory. I gave them each other's public signing keys directly to stand in for the contact checks a user would do later. The snippets and results below are from the `milestone-01-phase-01` version.
 
 ### The client
 
@@ -38,7 +38,7 @@ The inviter creates a two-member group and sends a serialised Welcome. The recip
 
 ### Exchanging messages
 
-Once both clients have joined, `encrypt` asks OpenMLS to create an application message and serialises it. `receive` checks that the incoming message is a private application message, then passes it to OpenMLS for authentication and decryption before converting the result to text. [main.rs](/Vayu/src/main.rs) sends one message in each direction and checks the recovered text before displaying it.
+Once both clients have joined, `encrypt` asks OpenMLS to create an application message and serialises it. `receive` checks that the incoming message is a private application message, then passes it to OpenMLS for authentication and decryption before converting the result to text. [main.rs](/Vayu/src/main.rs) sends one messagve in each direction and checks the recovered text before displaying it.
 
 ```rust
 let message = group.create_message(&self.provider, &self.signer, text.as_bytes())?;
@@ -47,7 +47,7 @@ Ok(message.tls_serialize_detached()?)
 
 ### Running and checking the exchange
 
-I checked the current implementation on Linux on 3 December 2026 with Rust `1.98.1`. The direct dependencies are `openmls` `0.9.2`, `openmls_basic_credential` `0.6.0` and `openmls_rust_crypto` `0.6.0`. [Cargo.lock](/Vayu/Cargo.lock) records the resolved versions
+I checked this version on Linux on 3 December 2026 with Rust `1.98.1`. The direct dependencies are `openmls` `0.9.2`, `openmls_basic_credential` `0.6.0` and `openmls_rust_crypto` `0.6.0`. [Cargo.lock](/Vayu/Cargo.lock) records the resolved versions.
 
 From the repository root, I ran:
 
@@ -70,4 +70,51 @@ The demonstration printed the expected messages received by Watson and Bell. For
 | Unexpected recipient key | The sender rejected a key package with a different signing key. |
 | Unexpected sender key | The recipient rejected a Welcome from a different sender. |
 
-The [client tests](/Vayu/tests/unit/client.rs) exercise the failure cases and the [exchange test](/Vayu/tests/unit/exchange.rs) checks both received messages. These results cover the in-memory exchange. Contact verification by a user, protected profiles, relay delivery and remote anonymity remain to be implemented and tested in later phases.
+The [client tests](/Vayu/tests/unit/client.rs) exercise the failure cases and the [exchange test](/Vayu/tests/unit/exchange.rs) checks both received messages. At the end of this phase I could exchange messages in memory. The next step was to make the profiles survive a restart.
+
+## Phase 2: protected profiles and verified contacts
+
+In Phase 1, Bell and Watson lost their identities and conversation as soon as the demo closed. In this phase I gave each of them a profile they could unlock again. Each profile has a `profile.db` file that holds the identity, the keys needed to join a conversation, the current conversation and the list of verified contacts. [Profile code](/Vayu/src/profile.rs)
+
+### Keeping the profile on disk
+
+I used SQLCipher to encrypt the database with a passphrase. I check that SQLCipher is available before writing anything, because plain SQLite can ignore settings it does not recognise. I then try to read the database schema so SQLCipher actually checks the passphrase. When I create a profile, I build it in a temporary file first. I move it into place once the database is ready. If a profile already exists there, I leave it alone.
+
+OpenMLS and Vayu use the same database connection. That lets me save changes to the conversation in one transaction. I reserve the write lock before reading the conversation so two open handles cannot both use the same old message state. In the example below, the result only leaves the function once the save succeeds. That matters when receiving a message because a failed save should leave me able to retry it. [Storage code](/Vayu/src/profile/store.rs)
+
+```rust
+let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+let output = operation(&tx)?;
+tx.commit()?;
+Ok(output)
+```
+
+This also helped when testing invitations. OpenMLS uses the one-time key package before Vayu finishes checking who sent the Welcome. If Vayu rejects the sender, the transaction undoes that change so the user can still accept the same Welcome under the right verified contact.
+
+### Checking a contact's key
+
+I use a fingerprint of the contact's public signing key so it can be compared through a trusted channel. Once I've checked the fingerprint, Vayu can remember the key under a local name. If a different key turns up later, Vayu keeps the old key and blocks the conversation until I check it again. The warning survives a restart. Verifying the original key lets me carry on, while verifying a replacement means setting up a new conversation. [Contact code](/Vayu/src/profile/contacts.rs)
+
+I gave cases like an unverified contact and a changed key their own error names. The interface can use those names to decide what to tell the user. I kept the messages shown to the user simple, particularly when the database cannot be unlocked. [Error code](/Vayu/src/error.rs)
+
+### What I checked
+
+I ran the following from `Vayu/` on WSL2 Ubuntu 24.04 with Rust 1.98.1. This build used OpenMLS 0.9.2, `openmls_sqlite_storage` 0.3.0 and `rusqlite` 0.37.0 with bundled SQLCipher 4.6.1.
+
+```zsh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --locked --no-default-features
+RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items
+cargo run --locked
+```
+
+The demo printed both expected messages. Formatting, Clippy and Rustdoc passed. There were 16 passing tests in the normal build and five with the default features turned off. In the second build, I checked that plain SQLite could neither create nor open a Vayu profile.
+
+- I reopened both profiles and carried on the conversation with the same identities. An old message was rejected when I tried to receive it again.
+- A wrong passphrase and an attempt to create a second profile in the same place left the existing file unchanged. A connection without the key could not read the schema, and the test contact name did not appear as plain text in the file.
+- A changed contact key blocked sending even after a restart. After verifying the replacement key I could start a new conversation.
+- When saving a group failed, the partial database changes were undone. When saving a received message failed, Vayu returned no message text and I could retry the original message.
+
+I kept this phase to one conversation per profile. The demo still supplies the passphrases and passes the invitations between the two clients. I'll move that into the command-line workflow in a later phase. The running app can read an unlocked profile. I have yet to test what happens after a power cut, restoring an older backup, or running on other platforms, and I haven't tested secure deletion.
