@@ -1,11 +1,10 @@
 # Documented design
 
-These are my initial choices for meeting the [analysis objectives](/docs/project/analysis/README.md#objectives-and-success-criteria). I will check them through prototypes before relying on them. The [milestone plan](/docs/project/plan.md) shows when I intend to build each part.
+This describes how I intend Vayu to meet the [analysis objectives](/docs/project/analysis/README.md#objectives-and-success-criteria). The [project plan](/docs/project/plan/README.md) sets out the order of work. I have labelled features that are still proposed.
 
 ## Architecture and identity
 
-The **client** will manage keys, encrypt messages and read them. The **relay** will route encrypted envelopes. I will start with two command-line clients and a local relay, using separate Rust modules.
-
+The **client** will manage keys, encrypt messages and read them. The **relay** will route encrypted envelopes. I will start with two command-line clients and a local relay.
 ```mermaid
 flowchart LR
     subgraph sender["Sender's device"]
@@ -14,7 +13,7 @@ flowchart LR
     end
     subgraph server["Relay: not trusted with message contents"]
         route["Route encrypted envelopes"]
-        queue["Temporary encrypted queue<br/>Added in Milestone 3"]
+        queue["Temporary encrypted queue<br/>Proposed"]
         route --> queue
     end
     subgraph recipient["Recipient's device"]
@@ -32,13 +31,15 @@ Clients will create keys locally and register an opaque identifier with proof of
 
 I will verify contact key fingerprints outside the relay through a trusted channel. Later key lookup must still warn about changed keys.
 
-The local prototype will use a loopback connection. For the assessed remote workflow, my initial design is to reach the relay through a Tor onion service and prevent direct fallback when Tor is unavailable. This is intended to meet [objectives O11 and O12](/docs/project/analysis/README.md#objectives-and-success-criteria) in [Milestone 4](/docs/project/plan.md#milestone-4-anonymous-remote-messaging). I will check that the relay cannot see either client's originating IP and that the client makes no direct connection to the relay. The relay will still see the routing identifiers and the timing and size of the traffic it handles. I will minimise retained metadata and avoid logging secrets or contact details. [Tor onion services](https://support.torproject.org/tor-browser/features/onion-services/) · [Limits of onion routing](https://support.torproject.org/about-tor/security/attacks-on-onion-routing/)
+[TODO] I need to finish thie
+
+my initial design is to reach the relay through a Tor onion service and prevent direct fallback when Tor is unavailable. This is intended to meet [objectives O11 and O12](/docs/project/analysis/README.md#objectives-and-success-criteria). I will check that the relay cannot see either client's originating IP and that the client makes no direct connection to the relay. The relay will still see the routing identifiers and the timing and size of the traffic it handles. I will minimise retained metadata and avoid logging secrets or contact details. [Tor onion services](https://support.torproject.org/tor-browser/features/onion-services/) · [Limits of onion routing](https://support.torproject.org/about-tor/security/attacks-on-onion-routing/)
 
 ## Encryption
 
-Messages will be encrypted and decrypted by clients. Remote connections will use an authenticated encrypted transport. I will verify the configured onion service address. Any additional TLS layer will verify its certificate. I will use established libraries, secure randomness and authenticated encryption, rejecting invalid messages without falling back to readable text.
+Messages will be encrypted and decrypted by clients. Remote connections will use an authenticated encrypted transport. I will verify the configured onion, mmmm onions, service address. Any additional TLS layer will verify its certificate. I will use established libraries, secure randomness and authenticated encryption, rejecting invalid messages without falling back to readable text.
 
-My initial choice is **Messaging Layer Security (MLS)** through [OpenMLS](https://docs.rs/openmls/0.9.0/openmls/) for two-client conversations. MLS is a documented messaging standard that supports starting a conversation when a recipient is offline. OpenMLS provides a Rust implementation, so I can use an established protocol while focusing on Vayu’s client and relay. I still need to check the integration through a prototype.
+My initial choice is **Messaging Layer Security (MLS)** through [OpenMLS](https://docs.rs/openmls/0.9.0/openmls/) for twoclient conversations. MLS is a documented messaging standard that supports starting a conversation when a recipient is offline. OpenMLS provides a Rust implementation, so I can use an established protocol while focusing on Vayu’s client and relay.
 
 Identities will use signing keys and credentials containing opaque identifiers. Contacts will pin verified keys. Public [key packages](https://book.openmls.tech/user_manual/create_key_package.html) allow offline conversation setup; their private parts (ha funny) stay on the recipient's device.
 
@@ -49,25 +50,15 @@ MLS key-state changes need consistent ordering. Delayed messages need bounded re
 
 Each client will use a default profile directory, with an alternative location available when needed. Keys, contacts and conversation state will go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. I will reject unencrypted SQLite and keep passphrases out of configuration, arguments and logs.
 
-I plan to use OpenMLS's SQLite provider with SQLCipher. Non-secret settings will go in `config.toml`. The relay will initially hold state in memory and lose it on restart.
+The protected profile uses OpenMLS's SQLite provider with SQLCipher. Non-secret settings will go in `config.toml`. I plan to keep the relay queue in memory, so it will be lost on restart.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
-## Milestone 1: the first exchange
+## Application components
 
-I will first run two clients and a relay on the same machine. Both clients will remain online during this exchange. I will give each client a separate profile directory and manually exchange public contact information through a trusted channel. This lets me check the client and relay responsibilities before adding registration and offline queues in later milestones.
+The client and relay have separate responsibilities. The current demonstration uses two protected profiles and a loopback relay in one process. The independent command-line clients, remote relay and offline delivery are still proposed.
 
-The exchange is designed to address objectives O01–O05 and O13 in my [analysis](/docs/project/analysis/README.md#objectives-and-success-criteria). The first phase is designed to check the in-memory exchange. The profile, relay and command-line workflow below are planned for later phases.
-
-### Phase 1: in-memory encrypted exchange
-
-I will first check whether I can use OpenMLS to establish a two-client conversation before adding the profile store or relay. Each test client will own independent identity keys, key-package material and in-memory group state. I will use the `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` cipher suite supported by OpenMLS. The clients will exchange only public setup information and serialised protocol messages.
-
-The sender will validate the recipient's key package against the expected public signing key, create a two-member group and pass the serialised Welcome to the recipient. The recipient will join using its own private key-package material and check the expected group members. Each client will then encrypt a known text message for the other and process the received bytes. The phase will finish when both messages are recovered correctly and the tests also reject a modified encrypted message, an unrelated client's attempt to join using the Welcome, and a mismatched expected contact key without displaying plaintext.
-
-This is a local integration check. Contact verification will use known expected keys in the test. The user-facing fingerprint workflow, protected storage and relay are later phases. I will declare the compatible OpenMLS crates and provider through Cargo, retain the lockfile and record the version used. I will check formatting, Clippy, tests and Rustdoc, then note the outcome and any change needed to this design. No actual security properties will be claimed before they are tested.
-
-### The parts I need
+### Responsibilities
 
 | Part | Responsibility |
 | --- | --- |
@@ -123,28 +114,23 @@ Relay accepted for forwarding.      > Hello Bell
 Watson: Hello Bell                   Relay accepted for forwarding.
 ```
 
-A relay confirmation reports acceptance for forwarding. It does not confirm that the other client received the message. If the relay is unavailable or Watson disconnects, Bell sees a failure or an unconfirmed result. If Watson's key changes, sending stops until Bell verifies the replacement. The exact commands and output will be checked during implementation.
-
 ### Contact invitation and local message envelope
 
-The invitation will be a versioned, copyable text representation containing the public identifier, public signing key and a public MLS key package. It contains no private keys or message contents. The client will validate the format and the key package, check that its credential and signing key match the invitation, then display a deterministic fingerprint of that signing key for out-of-band verification. A malformed or mismatched invitation must not alter an existing verified contact.
+The invitation will be a versioned, copyable text representation containing the public identifier, public signing key and a public MLS key package. It contains no private keys or message contents. The client will validate the format and the key package, Check that its credential and signing key match the invitation, then display a deterministic fingerprint of that signing key. A malformed or mismatched invitation must not alter an existing verified contact.
 
-The client will treat a normal key package as single use. It will create a fresh invitation for a new conversation when a previously shared package has been consumed or has expired. The recipient keeps the corresponding private key-package material in its protected profile. The exact text encoding and fingerprint format will be fixed after checking OpenMLS serialisation and usability. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
+The client will treat a normal key package as single use. It will create a fresh invitation for a new conversation when a previously shared package has been consumed or has expired. The recipient keeps the corresponding private key package material in its protected profile. The exact text encoding and fingerprint format will be fixed after checking OpenMLS serialisation and usability. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
-For the first local relay I will use a length-prefixed frame with a version, a frame type, an opaque destination identifier and an MLS payload. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The numeric maximum and byte encoding remain to be selected during implementation.
-
-MLS authenticates its protected content, but the outer destination is visible to the relay and does not become authenticated automatically. The recipient must verify the expected contact and conversation before accepting a message. I will check how to bind any outer fields relied on by the client to authenticated data before treating changes to those fields as detectable. The relay's acceptance response means it accepted a valid frame for forwarding, not that the recipient accepted it.
+For the first local relay I will use a length refixed frame with a version, a frame type, an opaque destination identifier and an MLS payload. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The current relay uses a big-endian length and routing identifier, with a maximum payload of 64 KiB. The routing header is transport metadata and is not authenticated by MLS.
 
 ### Setting up a conversation
 
-I will use one MLS group per two-client conversation. The sender creates the group, adds the recipient using the verified key package, and sends the resulting MLS Welcome message through the relay. The recipient uses their own private key-package material to join and checks that the resulting group contains the expected verified contact before accepting the conversation. The relay forwards the serialised setup messages and does not decide whether a contact is trusted.
+I will use one MLS group per two client conversation. The sender creates the group, add's the recipient using the verified key package, and sends the resulting MLS Welcome message through the relay. The recipient uses their own private key-package material to join and checks that the resulting group contains the expected verified contact before accepting the conversation. The relay forwards the serialised setup messages does not decide whether a contact is trusted.
 
 ```mermaid
 sequenceDiagram
     participant A as Sender client
     participant R as Local relay
     participant B as Recipient client
-    Note over A,B: Exchange and verify public contact keys through a trusted channel
     B->>A: Share public MLS key package through the trusted channel
     A->>A: Validate package and match the verified contact key
     A->>A: Create group and add recipient
@@ -157,15 +143,13 @@ sequenceDiagram
     B->>B: Authenticate and decrypt before display
 ```
 
-For this first exchange, each client has an active connection and the relay maps its local routing identifier to that connection. Public setup messages are protocol data, while application message contents must be encrypted before submission. The relay can observe the routing identifier, timing and size of the forwarded data. The Milestone 1 setup does not establish the later remote anonymity requirement.
+For this first exchange, each client has an active connection and the relay maps its local routing identifier to that connection. Public setup messages are protocol data, while application message contents must be encrypted before submission. The relay can observe the routing identifier, timing and size of the forwarded data.
 
 ### Sending and receiving
 
-For a message, the sender selects a verified contact and enters text. The client asks OpenMLS to produce an authenticated encrypted application message, serialises it and sends it with the recipient's routing identifier. The relay checks that the frame is well formed and within its size limit, then forwards the payload to the connected recipient without decrypting it. I will choose and record the frame format and numerical size limit during implementation.
+For a message, the sender selects a verified contact and enters text. The client asks OpenMLS to produce an authenticated encrypted application message, serialises it and sends it with the recipient's routing identifier. The relay checks that the frame is well formed and within its size limit, then forwards the payload to the connected recipient without decrypting it.
 
-The receiving client checks that the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. Relay acceptance means the relay accepted a frame for forwarding. It does not prove that the recipient received or read it. Offline queueing and recipient acknowledgements will be designed and tested in Milestone 3.
-
-I need to verify that any routing and delivery fields I rely on are bound to authenticated protocol data. MLS message authentication alone does not automatically authenticate an outer routing header. If that binding cannot be provided by the chosen protocol API, I will revise the envelope design before claiming that a changed header is detected.
+The receiving client checks that the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. Relay acceptance means the relay accepted a frame for forwarding.  Offline queueing and recipient acknowledgements are proposed and still need to be implemented and tested.
 
 ### Errors and stored state
 
@@ -191,7 +175,7 @@ The protected profile needs the identity signing key, verified contact keys, pri
 
 ## Offline delivery
 
-In Milestone 3, the relay will queue encrypted messages for up to 14 days from acceptance, removing them sooner after authenticated recipient acknowledgement. At 14 days the message expires and is no longer available for collection. Duplicate records will have bounded lifetimes. I chose 14 days to allow a recipient to be offline for two weeks while limiting how long the relay retains ciphertext. I will use a controlled clock to test the expiry boundary.
+I plan for the relay to queue encrypted messages for up to 14 days from acceptance, removing them sooner after authenticated recipient acknowledgement. At 14 days the message expires and is no longer available for collection. Duplicate records will have bounded lifetimes. I chose 14 days to allow a recipient to be offline for two weeks while limiting how long the relay retains ciphertext. I will use a controlled clock to test the expiry boundary.
 
 ```mermaid
 sequenceDiagram
