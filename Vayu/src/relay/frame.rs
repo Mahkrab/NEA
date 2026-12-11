@@ -1,7 +1,4 @@
-//! Binary frames shared by the loopback relay and its clients.
-//!
-//! A big-endian u32 gives the number of bytes after the length field. The body
-//! begins with a version byte, a kind byte and a big-endian u64 routing ID.
+//! Binary frames shared by the loopback relay and its sketchy clients.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -9,30 +6,52 @@ use crate::{Error, Result};
 
 /// ### Maximum payload size in bytes for either MLS frame type
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+/// ### Supported wire protocol version
 const VERSION: u8 = 1;
+/// ### Length of the version, kind and route fields in bytes
 const HEADER_BYTES: usize = 10;
 
 /// ### Wire frame kinds
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub(super) enum Kind {
+    /// Route assigned to a newly connected client.
     Registered = 1,
+    /// MLS Welcome payload.
     Welcome = 2,
+    /// Encrypted application message payload.
     Message = 3,
+    /// Forwarding to the recipient socket succeeded.
     Accepted = 4,
+    /// The destination route is unavailable.
     Disconnected = 5,
+    /// The received frame is invalid.
     Invalid = 6,
+    /// The frame exceeds the payload limit.
     TooLarge = 7,
 }
 
 /// ### Decoded frame
 pub(super) struct Frame {
+    /// Frame purpose, including transport control messages.
     pub kind: Kind,
+    /// Destination or assigned route, or zero for control responses.
     pub route: u64,
+    /// Encoded MLS payload, empty for control frames.
     pub bytes: Vec<u8>,
 }
 
 /// ### Read a frame, validating its header before allocating the payload
+///
+/// #### Arguments
+///
+/// * `reader` - Source of the encoded frame
+///
+/// #### Errors
+///
+/// * [`Error::RelayFrameTooLarge`] if the length exceeds the limit
+/// * [`Error::InvalidRelayFrame`] if the frame is malformed or truncated
+/// * [`Error::RelayIo`] if reading fails, including a close before the frame starts
 pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
     let mut length = [0; 4];
     reader.read_exact(&mut length[..1]).map_err(Error::RelayIo)?;
@@ -67,7 +86,24 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
 }
 
 /// ### Validate and write a frame
-pub(super) fn write(mut writer: impl Write, kind: Kind, route: u64, bytes: &[u8]) -> Result<()> {
+///
+/// #### Arguments
+///
+/// * `writer` - Destination for the encoded frame
+/// * `kind` - Wire frame kind
+/// * `route` - Destination or assigned route, or zero for a control response
+/// * `bytes` - Payload to include in the frame
+///
+/// #### Errors
+///
+/// * [`Error::RelayFrameTooLarge`] if the payload exceeds the limit
+/// * [`Error::InvalidRelayFrame`] if fields are invalid for the kind
+/// * [`Error::RelayIo`] if writing fails, potentially after a partial frame
+pub(super) fn write(
+    mut writer: impl Write, 
+    kind: Kind, route: u64, 
+    bytes: &[u8]
+) -> Result<()> {
     validate(kind, route, bytes.len())?;
     let length = (HEADER_BYTES + bytes.len()) as u32;
     let mut prefix = [0; 4 + HEADER_BYTES];
@@ -80,6 +116,17 @@ pub(super) fn write(mut writer: impl Write, kind: Kind, route: u64, bytes: &[u8]
 }
 
 /// ### Check the fields permitted for each kind
+///
+/// #### Arguments
+///
+/// * `kind` - Wire frame kind 
+/// * `route` - Route encoded in the frame
+/// * `payload_length` - Payload length in bytes
+///
+/// #### Errors
+///
+/// * [`Error::RelayFrameTooLarge`] if the payload exceeds the limit
+/// * [`Error::InvalidRelayFrame`] if the route or payload is invalid for the kind
 fn validate(kind: Kind, route: u64, payload_length: usize) -> Result<()> {
     if payload_length > MAX_PAYLOAD_BYTES {
         return Err(Error::RelayFrameTooLarge);
@@ -96,6 +143,16 @@ fn validate(kind: Kind, route: u64, payload_length: usize) -> Result<()> {
 }
 
 /// ### Read the rest of a frame, distinguishing truncation from a clean close
+///
+/// #### Arguments
+///
+/// * `reader` - Source of the remaining frame bytes
+/// * `bytes` - Buffer to fill
+///
+/// #### Errors
+///
+/// * [`Error::InvalidRelayFrame`] if the frame ends early
+/// * [`Error::RelayIo`] if another read error occurs
 fn read_rest(reader: &mut impl Read, bytes: &mut [u8]) -> Result<()> {
     reader.read_exact(bytes).map_err(|error| match error.kind() {
         ErrorKind::UnexpectedEof => Error::InvalidRelayFrame,

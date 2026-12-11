@@ -56,6 +56,13 @@ fn exchange() -> Result<(String, String)> {
 
 /// ### Forward one payload in the turn-by-turn demo
 ///
+/// #### Arguments
+///
+/// * `sender` - Connection submitting the payload
+/// * `recipient` - Connection receiving the payload
+/// * `kind` - Type of MLS payload
+/// * `bytes` - Encoded payload to forward
+///
 /// #### Errors
 ///
 /// * Relay submission and receive errors, including an unavailable recipient

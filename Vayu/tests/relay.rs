@@ -59,6 +59,13 @@ fn limits_outgoing_payloads_and_forwards_the_maximum() -> Result<()> {
 }
 
 /// ### Check byte preservation and separate acceptance from delivery
+///
+/// #### Arguments
+///
+/// * `sender` - Submitting connection
+/// * `recipient` - Receiving connection
+/// * `kind` - Payload kind to submit and expect
+/// * `bytes` - Payload to forward and compare
 fn deliver(
     sender: &mut RelayConnection,
     recipient: &mut RelayConnection,
@@ -153,6 +160,10 @@ fn stopping_the_relay_closes_client_connections() -> Result<()> {
 }
 
 /// ### Open a raw socket and read the relay's connection registration
+///
+/// #### Arguments
+///
+/// * `relay` - Running relay to connect to
 fn raw_client(relay: &LocalRelay) -> Result<(TcpStream, u64)> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port()))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -167,6 +178,13 @@ fn raw_client(relay: &LocalRelay) -> Result<(TcpStream, u64)> {
 }
 
 /// ### Encode a fixture header independently of the relay parser
+///
+/// #### Arguments
+///
+/// * `length` - Number of bytes following the length field
+/// * `version` - Wire protocol version
+/// * `kind` - Wire frame kind byte
+/// * `route` - Route encoded in the header
 fn wire_header(length: u32, version: u8, kind: u8, route: u64) -> [u8; 14] {
     let mut header = [0; 14];
     header[..4].copy_from_slice(&length.to_be_bytes());

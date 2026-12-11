@@ -18,6 +18,7 @@ use frame::Kind;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
 
+/// ### Maximum time for a client connection or socket operation
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ### Opaque address of a connection on this relay instance
@@ -53,8 +54,13 @@ pub struct RelayConnection {
     route: Route,
 }
 
+/// ### Connect to the relay and exchange framed payloads
 impl RelayConnection {
     /// ### Connect to the IPv4 loopback relay and read the assigned route
+    ///
+    /// #### Arguments
+    ///
+    /// * `port` - Listening port of the local relay
     ///
     /// #### Errors
     ///
@@ -81,6 +87,12 @@ impl RelayConnection {
     ///
     /// Read the relay response with [`Self::next_event`]. Deliveries from other
     /// peers may arrive before that response. Responses follow submission order.
+    ///
+    /// #### Arguments
+    ///
+    /// * `destination` - Recipient route assigned by this relay
+    /// * `kind` - Transport hint for the MLS payload
+    /// * `bytes` - Encoded Welcome or encrypted application message
     ///
     /// #### Errors
     ///

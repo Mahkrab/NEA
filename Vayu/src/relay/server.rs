@@ -18,6 +18,7 @@ use super::{
     frame::{self, Kind},
 };
 
+/// ### Connected peers indexed by their relay-assigned route
 type Routes = Mutex<HashMap<Route, Arc<Peer>>>;
 
 /// ### Running relay bound to an ephemeral IPv4 loopback port
@@ -30,6 +31,7 @@ pub struct LocalRelay {
     listener: Option<JoinHandle<()>>,
 }
 
+/// ### Start a relay and expose its listening port
 impl LocalRelay {
     /// ### Start a local relay on an available port
     ///
@@ -59,6 +61,7 @@ impl LocalRelay {
     }
 }
 
+/// ### Stop accepting connections and close client sockets
 impl Drop for LocalRelay {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
@@ -73,6 +76,12 @@ impl Drop for LocalRelay {
 }
 
 /// ### Assign a fresh route to each accepted connection
+///
+/// #### Arguments
+///
+/// * `listener` - Non-blocking loopback listener
+/// * `routes` - Shared map of connected peers
+/// * `stopping` - Signals when the listener should stop
 fn accept_connections(listener: &TcpListener, routes: &Arc<Routes>, stopping: &AtomicBool) {
     let mut routes_in_order = 1..=u64::MAX;
     while !stopping.load(Ordering::Relaxed) {
@@ -89,6 +98,16 @@ fn accept_connections(listener: &TcpListener, routes: &Arc<Routes>, stopping: &A
 }
 
 /// ### Publish the route, write the registration and start reading submissions
+///
+/// #### Arguments
+///
+/// * `socket` - Newly accepted connection
+/// * `route` - Route assigned to the connection
+/// * `routes` - Shared map of connected peers
+///
+/// #### Errors
+///
+/// * [`Error::RelayIo`] if configuring the socket, registering or starting the worker fails
 fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
     socket.set_nonblocking(false).map_err(Error::RelayIo)?;
     socket.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
@@ -118,12 +137,23 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
 }
 
 /// ### Remove a route before closing its socket
+///
+/// #### Arguments
+///
+/// * `routes` - Shared map of connected peers
+/// * `route` - Route to remove
+/// * `peer` - Peer whose socket will be closed
 fn remove_peer(routes: &Routes, route: Route, peer: &Peer) {
     routes.lock().unwrap().remove(&route);
     let _ = peer.socket.shutdown(Shutdown::Both);
 }
 
 /// ### Read and respond to one peer's submissions until the connection closes
+///
+/// #### Arguments
+///
+/// * `peer` - Connection being served
+/// * `routes` - Shared map used to find recipients
 fn serve(peer: &Peer, routes: &Routes) {
     loop {
         let response = match frame::read(&peer.socket) {
@@ -139,8 +169,14 @@ fn serve(peer: &Peer, routes: &Routes) {
 }
 
 /// ### Attempt to forward a payload to the currently connected destination
+///
+/// #### Arguments
+///
+/// * `frame` - Submission containing the destination and payload
+/// * `routes` - Shared map used to find the destination
 fn forward(frame: &frame::Frame, routes: &Routes) -> Kind {
     let route = Route(frame.route);
+    // Release the routes lock before a potentially blocking socket write.
     let recipient = routes.lock().unwrap().get(&route).cloned();
     let Some(recipient) = recipient else { return Kind::Disconnected };
     if recipient.write(frame.kind, frame.route, &frame.bytes).is_err() {
@@ -156,8 +192,20 @@ struct Peer {
     writer: Mutex<()>,
 }
 
+/// ### Serialise writes to one peer
 impl Peer {
     /// ### Write an entire frame without interleaving it with another sender's
+    ///
+    /// #### Arguments
+    ///
+    /// * `kind` - Wire frame kind
+    /// * `route` - Route carried by the frame
+    /// * `bytes` - Payload to send
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::RelayFrameTooLarge`] or [`Error::InvalidRelayFrame`] if validation fails
+    /// * [`Error::RelayIo`] if the socket write fails
     fn write(&self, kind: Kind, route: u64, bytes: &[u8]) -> Result<()> {
         let _writer = self.writer.lock().unwrap();
         let result = frame::write(&self.socket, kind, route, bytes);
