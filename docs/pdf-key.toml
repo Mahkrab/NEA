@@ -5,6 +5,6 @@ files = [
   "project/infastructure/git/README.md",
   "project/infastructure/rust/README.md",
   "project/design/README.md",
-  "project/plan.md",
+  "project/plan/README.md",
   "project/development/milestones/01/README.md",
 ]
