@@ -4,7 +4,7 @@ This describes how I intend Vayu to meet the [analysis objectives](/docs/project
 
 ## Architecture and identity
 
-The **client** will manage keys, encrypt messages and read them. The **relay** will route encrypted envelopes. I will start with two command-line clients and a local relay.
+The **client** manages keys, encrypts messages and reads them. The **relay** routes encrypted envelopes. The local workflow uses two command-line clients and a loopback relay.
 ```mermaid
 flowchart LR
     subgraph sender["Sender's device"]
@@ -29,7 +29,7 @@ Envelopes will carry ciphertext, routing details, delivery identifiers and expir
 
 Clients will create keys locally and register an opaque identifier with proof of key ownership. Contact names will stay local. Key replacement, collection and acknowledgement will require authentication and replay protection.
 
-I will verify contact key fingerprints outside the relay through a trusted channel. Later key lookup must still warn about changed keys.
+I compare contact key fingerprints through a trusted channel outside the relay. The client warns if an invitation uses a different key for a contact I have already verified.
 
 [TODO] I need to finish thie
 
@@ -48,15 +48,15 @@ MLS key-state changes need consistent ordering. Delayed messages need bounded re
 
 ## Client storage
 
-Each client will use a default profile directory, with an alternative location available when needed. Keys, contacts and conversation state will go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. I will reject unencrypted SQLite and keep passphrases out of configuration, arguments and logs.
+Each client uses a default profile directory unless I choose another with `--profile`. Keys, contacts and conversation state go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. The client requires SQLCipher and asks for the passphrase through the terminal.
 
-The protected profile uses OpenMLS's SQLite provider with SQLCipher. Non-secret settings will go in `config.toml`. I plan to keep the relay queue in memory, so it will be lost on restart.
+The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. I plan to keep the relay queue in memory, so it will be lost on restart.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
 ## Application components
 
-The client and relay have separate responsibilities. The current demonstration uses two protected profiles and a loopback relay in one process. The independent command-line clients, remote relay and offline delivery are still proposed.
+I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections and offline delivery are proposed.
 
 ### Responsibilities
 
@@ -67,64 +67,48 @@ The client and relay have separate responsibilities. The current demonstration u
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
 | Local relay | Accept connections on the loopback interface and forward framed data to the intended connected client. It has no client private keys. |
 
-Each client owns its own profile and OpenMLS state, even when both run on one computer. I will use the same Cargo project initially, with separate modules for these responsibilities. The client and relay need independently runnable entry points so I can start one relay and two clients for a demonstration. I will decide the final file names and command syntax while implementing them.
+Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
 
 ### Example command-line session
 
-This is my proposed workflow for the first local exchange. Bell and Watson each run a client with a separate profile, and the relay runs in a third terminal. The commands and outputs are sketches for the design and are not implemented yet.
+From the repository root I can build and install the current executable with:
 
-```text
-Relay terminal
-$ vayu relay
-Relay listening on 127.0.0.1:7000
+```zsh
+cargo install --path Vayu --locked
 ```
 
-On first launch, each client offers to create a profile and asks for a passphrase using a hidden prompt. On later launches, it opens the existing profile and asks for its passphrase. The client remembers the profile location and relay address, so these do not need to be passed in each command.
+I start the relay and both clients in separate terminals. A single client can use `vayu` with its default profile. On the same machine I pass two different directories so Bell and Watson have separate identities.
 
-```text
-Bell's terminal                     Watson's terminal
-$ vayu                              $ vayu
-Create a new profile? y             Create a new profile? y
-Choose a passphrase: [hidden]       Choose a passphrase: [hidden]
-Connected to local relay.           Connected to local relay.
+```zsh
+# Relay terminal
+vayu relay
+
+# Bell's terminal
+vayu --profile ~/vayu-bell
+
+# Watson's terminal
+vayu --profile ~/vayu-watson
 ```
 
-Each person chooses to share their contact invitation and transfers it through a trusted channel. They paste the other person's invitation into the client and give it a local name. The client displays the fingerprint, and the users compare it through the trusted channel before confirming it. A mismatch leaves the contact unverified.
+All three use port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
 
-```text
-Bell's terminal                     Watson's terminal
-> /share                            > /share
-Invitation: <Bell-invitation>       Invitation: <Watson-invitation>
-> /add                              > /add
-Paste invitation: <Watson-invitation>  Paste invitation: <Bell-invitation>
-Contact name: Watson                Contact name: Bell
-Fingerprint: <Watson-fingerprint>   Fingerprint: <Bell-fingerprint>
-Does it match? [y/N] y              Does it match? [y/N] y
-Contact verified.                   Contact verified.
-```
+Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu1:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
 
-With both clients connected, Bell starts a conversation with Watson. The client creates the MLS group and sends the Welcome message through the relay. Watson's client verifies that the group contains Bell's confirmed key. Both users can then send text.
+Once both clients have added the other contact, Bell runs `/chat`. Watson waits for the client to report that the conversation is ready. Then both can type a message and press Enter. `/help` lists the commands, `/send TEXT` handles messages starting with a slash, and `/quit` closes the client.
 
-```text
-Bell's terminal                     Watson's terminal
-> /chat Watson                      Conversation request from verified contact Bell.
-Conversation with Watson ready.     Conversation with Bell ready.
-> Hello Watson                      Bell: Hello Watson
-Relay accepted for forwarding.      > Hello Bell
-Watson: Hello Bell                   Relay accepted for forwarding.
-```
+After reconnecting I use `/share` and `/add` again to refresh the routes. If the verified keys and saved conversation are still in place, I can continue without running `/chat` again.
 
 ### Contact invitation and local message envelope
 
-The invitation will be a versioned, copyable text representation containing the public identifier, public signing key and a public MLS key package. It contains no private keys or message contents. The client will validate the format and the key package, Check that its credential and signing key match the invitation, then display a deterministic fingerprint of that signing key. A malformed or mismatched invitation must not alter an existing verified contact.
+The invitation starts with `vayu1:`. Its URL-safe Base64 body contains the current route, public identifier, public signing key and a public MLS key package. When I add a contact, the client validates the package and checks that its signed credential and signing key match the invitation. It calculates a SHA-256 fingerprint from the signing key for me to compare. The route tells the relay where to forward messages, and the fingerprint helps me verify the key.
 
-The client will treat a normal key package as single use. It will create a fresh invitation for a new conversation when a previously shared package has been consumed or has expired. The recipient keeps the corresponding private key package material in its protected profile. The exact text encoding and fingerprint format will be fixed after checking OpenMLS serialisation and usability. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
+Each `/share` produces a fresh single-use package. The recipient keeps the private package material in its protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
-For the first local relay I will use a length refixed frame with a version, a frame type, an opaque destination identifier and an MLS payload. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The current relay uses a big-endian length and routing identifier, with a maximum payload of 64 KiB. The routing header is transport metadata and is not authenticated by MLS.
+The local relay uses a length-prefixed frame with a version, a frame type, an opaque destination identifier and an MLS payload. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The current relay uses a big-endian length and routing identifier, with a maximum payload of 64 KiB. The routing header is transport metadata and is not authenticated by MLS.
 
 ### Setting up a conversation
 
-I will use one MLS group per two client conversation. The sender creates the group, add's the recipient using the verified key package, and sends the resulting MLS Welcome message through the relay. The recipient uses their own private key-package material to join and checks that the resulting group contains the expected verified contact before accepting the conversation. The relay forwards the serialised setup messages does not decide whether a contact is trusted.
+Each profile can hold one active conversation. The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the Welcome against the selected, verified contact. Each client decides which contact to trust.
 
 ```mermaid
 sequenceDiagram
@@ -143,13 +127,13 @@ sequenceDiagram
     B->>B: Authenticate and decrypt before display
 ```
 
-For this first exchange, each client has an active connection and the relay maps its local routing identifier to that connection. Public setup messages are protocol data, while application message contents must be encrypted before submission. The relay can observe the routing identifier, timing and size of the forwarded data.
+Each client has an active connection and the relay maps its local routing identifier to that connection. Public setup messages are protocol data, while application message contents must be encrypted before submission. The relay can observe the routing identifier, timing and size of the forwarded data.
 
 ### Sending and receiving
 
 For a message, the sender selects a verified contact and enters text. The client asks OpenMLS to produce an authenticated encrypted application message, serialises it and sends it with the recipient's routing identifier. The relay checks that the frame is well formed and within its size limit, then forwards the payload to the connected recipient without decrypting it.
 
-The receiving client checks that the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. Relay acceptance means the relay accepted a frame for forwarding.  Offline queueing and recipient acknowledgements are proposed and still need to be implemented and tested.
+The receiving client checks that the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. Relay acceptance means the relay wrote the frame to the destination socket. The sender still has no confirmation that the recipient processed it. Offline queueing and recipient acknowledgements are proposed.
 
 ### Errors and stored state
 
