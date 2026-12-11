@@ -30,15 +30,13 @@ My aim is for users to communicate anonymously with respect to the relay. That m
 
 These users also need a way to establish who they are communicating wivth. Encrypting a message is only useful if it is encrypted for the intended persons's key. I therefore need to consider contact verification alongside protecting message contents.
 
-Choosing this intended user group allows me to focus on a specific set of requirements, which will be easy to incrementally implement. This is outlined in [plan.md](/docs/project/plan.md).
+Choosing this intended user group allows me to focus on a specific set of requirements, which will be easy to incrementally implement. This is outlined in [plan.md](/docs/project/plan/README.md).
 
 ### Communication and delivery
 
 The main challange is combining provate communication with delayed delivery. The rela needs enough information to route a message, and eventually to hold it while the recipient is offline, without needing access to its contents. I will need to distinguish temporary storage for delivery from a permanent  record of conversations. 
 
 Interrupted connections also make delivery uncertain. A sender might rery because a connection closes before a recipient arrives, or a recipient might receive the same message more than once. I want Vayu to be able to handle these situations without silently losing accepted messages or showing repeated copies as new messages. he user should be able to distinguish a message accepted by the relay from one acknowledged by the recipient.
-
-See my [investigation](/docs/project/analysis/README.md#investigation) for the evidence behind these needs.
 
 ## Investigation
 
@@ -84,6 +82,20 @@ Session is a clser comparison for pseudoanonymous, delayed messaging. Its [litep
 
 Session uses a ditributed network to store ad route messages when recipients are offline. Its [network description](https://www.getsession.org/blog/introducing-the-session-network-page) explains that a group of nodes, called a swarm, stores messages for an account. Copies across several nodes provide resiliience if one is unavaliable. Session's litepaper also describes onion routing to limit what individual nodes learn about a message's route.
 
+### How the services store information
+
+Where information is stored matters as much as how it is sent. A message may need to wait for an offline recipient, while keys and contact records need to survive when a user closes the app. I looked at what the services retain on the user's device and what they leave with a service.
+
+| Service | Storage approach | What I can learn from it |
+| --- | --- | --- |
+| Signal | Signal says it stores an encrypted database on the phone, and keeps message history on the user's devices. It also keeps a temporary encrypted delivery queue for each offline device. [Local database](https://support.signal.org/hc/en-us/articles/360007062172-Signal-Permissions-OS-Notification-Settings) · [Delivery queue](https://support.signal.org/hc/en-us/articles/5532268300186-Disappearing-Messages-with-a-Linked-Device) | The client's saved information and the service's temporary delivery queue serve different purposes. Vayu will need to protect both, even though only the client should be able to read the message. |
+| Briar | Briar says an account is stored on the device, encrypted with the user's password. It can also place encrypted messages on a USB stick or SD card for someone to carry to a recipient. [Account storage](https://briarproject.org/quick-start/) · [Removable media](https://www.briarproject.org/news/2021-briar-1.4-released/) | A password-protected local profile could keep Vayu's identity and contact information between sessions. Briar's removable media also shows a possible way to move encrypted information, although that alone does not ensure an operating system makes no other copies. |
+| Session | Session describes groups of network nodes storing messages for an account, so a recipient can collect them later. [Session network](https://www.getsession.org/blog/introducing-the-session-network-page) | Copies on several nodes may help if one is unavailable, but add complexity. A single relay is a manageable starting point for Vayu. |
+| SecureDrop | Submissions are encrypted on its application server and stored there for journalists to collect. SecureDrop notes that a submission can reach server memory in plaintext before it is encrypted, unless the source encrypts it first. [SecureDrop workflow](https://docs.securedrop.org/en/stable/what_is_securedrop.html) · [Storage and memory](https://docs.securedrop.org/en/latest/appendices/faq.html) | Encryption on disk does not by itself stop a running server from seeing plaintext. For Vayu, the sender must encrypt message contents before they reach the relay. |
+
+For Vayu, I need the client to keep its private identity keys, verified contacts and conversation state between sessions. A password protected local database is one way to organise and protect those records. An unlocked client still needs access to its data while it runs, so protecting a saved file still does not protect a compromised device.
+
+
 ### Findings for Vayu
 
 | Finding | What Vayu needs | Draft objectives |
@@ -96,7 +108,7 @@ Session uses a ditributed network to store ad route messages when recipients are
 
 ## Scope and assumptions
 
-I want a journalist and a source to exchange private text messages without revealing their real-world identities to the service, even if they connect at different times. The assessed workflow will cover one-to-one conversations between two clients using one relay, with one device per person.
+I want a journalist and a source to exchange private text messages without revealing their real world identities to the service, even if they connect at different times.
 
 - **Message privacy.** All message content is encrypted end to end. The relay handles ciphertext and has no message decryption keys.
 - **Delay tolerance.** A recipient can collect an accepted message for up to 14 days after the relay accepts it. The relay removes it sooner after an authenticated recipient acknowledgement. I intend to operate the relay continuously and keep its queue in memory. A restart or failure loses the queue, so delivery after a restart is outside the initial scope.
@@ -143,6 +155,6 @@ These are my draft objectives for the [assessed scope](/docs/project/analysis/RE
 | O08 | Distinguish relay acceptance from recipient confirmation. | Check the sender's status while the recipient is offline and after an authenticated receipt. Also check that a failed transmission with no confirmation does not show as accepted. |
 | O09 | Show a retried delivery at most once for the same message. | Interrupt a delivery confirmation, retry the same delivery and check that the recipient sees one message. |
 | O10 | Restrict mailbox collection and acknowledgement to the authorised client. | Attempt to collect or acknowledge a message as a different identity and verify that the message remains available to the intended recipient. |
-| O11 | Hide the clients' originating IP addresses from the relay in the remote workflow. | Use two separate networks. Inspect relay inputs and logs to verify they lack the clients' originating IPs, and confirm that the clients do not send those addresses in application data. |
+| O11 | Hide the client originating IP addresses from the relay in the remote workflow. | Use two separate networks. Inspect relay inputs and logs to verify they lack the clients' originating IPs, and confirm that the clients do not send those addresses in application data. |
 | O12 | Stop remote messaging if the anonymity transport is unavailable. | Disable that transport, try connecting and sending, and verify that no direct relay connection occurs. |
 | O13 | Protect saved client keys and conversation state. | Reopen a profile with the correct passphrase and continue an exchange. Try an incorrect passphrase and verify that the profile stays locked and intact. |
