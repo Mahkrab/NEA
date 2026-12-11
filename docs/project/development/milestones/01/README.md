@@ -70,7 +70,7 @@ The demonstration printed the expected messages received by Watson and Bell. For
 | Unexpected recipient key | The sender rejected a key package with a different signing key. |
 | Unexpected sender key | The recipient rejected a Welcome from a different sender. |
 
-The [client tests](/Vayu/tests/unit/client.rs) exercise the failure cases and the [exchange test](/Vayu/tests/unit/exchange.rs) checks both received messages. At the end of this phase I could exchange messages in memory. The next step was to make the profiles survive a restart.
+The [client tests](/Vayu/tests/unit/client.rs) exercise the failure cases and the exchange test at `Vayu/tests/unit/exchange.rs` in `milestone-01-phase-01` checks both received messages. At the end of this phase I could exchange messages in memory. The next step was to make the profiles survive a restart.
 
 ## Phase 2: protected profiles and verified contacts
 
@@ -128,3 +128,41 @@ TCP gives me a stream of bytes, so I put a four-byte big-endian length at the st
 I ran `cargo run --locked` from `Vayu/` and saw Watson and Bell print the expected text. My loopback tests checked that the bytes arrived unchanged in both directions, that invalid and oversized frames were rejected, and that a disconnected recipient was reported while the sender could keep using the relay. I also sent an altered ciphertext. The relay accepted it for forwarding, but Watson’s client rejected it and could still decrypt the original. [Loopback tests](/Vayu/tests/relay.rs)
 
 The routing ID and frame type are visible to the relay and sit outside MLS authentication. An acceptance response tells me the relay wrote the frame to the destination socket. Whether the recipient decrypted or read it is still unknown. This is a same-process demo with real loopback connections. The interactive CLI, authenticated mailboxes, offline queueing and remote anonymity are for later phases.
+
+## Phase 4: interactive command-line exchange
+
+I replaced the fixed Bell and Watson demo with an exchange that two people can run themselves. One terminal runs the local relay and two others run separate clients. Each person creates or unlocks a protected profile, checks the other person's fingerprint, then types their own messages. The [command-line example](/docs/project/design/README.md#example-command-line-session) shows the full exchange using the installed `vayu` command.
+
+### From invitation to conversation
+
+I wanted the two clients to share setup information without moving private key files around. I added `/share` to print an invitation that contains the public key package and the current connection's route. With `/add NAME`, the client checks the invitation before offering to verify the key. It compares the fingerprint I enter against the one calculated from that key. Entering the wrong fingerprint cancels verification. If the key already matches a verified contact, I can refresh the route without typing the fingerprint again. [Invitation code](/Vayu/src/invitation.rs)
+
+While trying the CLI, copying the whole `Invitation:` line caused an invalid invitation error. The client now accepts that line as well as the token by itself. The fingerprint is still entered separately when requested. [Terminal session](/Vayu/src/cli/session.rs)
+
+### Handling relay feedback
+
+I wanted incoming messages to appear while the client waits for input. A background reader separates incoming payloads from responses to my own sends. The session owns the profile and handles each event in turn. It waits for one relay response per send, so the displayed status belongs to that submission. [Relay connection](/Vayu/src/cli/link.rs)
+
+When the relay reports that the recipient is unavailable during setup, I can try again without creating a new local conversation first. A lost response leaves acceptance uncertain. The sender may keep the group because the recipient may already have received the Welcome. The CLI shows relay acceptance for forwarding, and the recipient's client separately checks the Welcome or decrypts the message.
+
+### What I checked
+
+The terminal test runs the normal Vayu executable in three separate processes and checks what the clients display. It uses temporary profiles and a relay port chosen by the operating system. [CLI tests](/Vayu/tests/cli.rs)
+
+| Check | Observed result |
+| --- | --- |
+| Create and unlock a profile | The passphrase was hidden, and an incorrect one prevented the client from opening the profile. |
+| Add a contact | A mismatched fingerprint stopped verification. A modified invitation was rejected. Both a bare token and a labelled invitation line worked with the correct fingerprint. |
+| Start the conversation and send | An unavailable route was reported. With the current route the clients could set up the conversation and exchange messages in both directions. |
+| Reopen a profile | The fingerprint and saved conversation were retained. Messages worked again after refreshing the routes. |
+| Stop the relay | The clients reported the lost connection and exited. |
+| Run without SQLCipher | The client refused to create a profile and left the directory empty. |
+
+From the repository root I checked the two builds with:
+
+```zsh
+cargo test --locked --manifest-path Vayu/Cargo.toml
+cargo test --locked --manifest-path Vayu/Cargo.toml --no-default-features
+```
+
+The CLI handles one active conversation per profile and both people need to be connected for delivery. Reconnecting changes the route, so the users need to exchange fresh invitations before sending again. The relay still runs on loopback, and receipt confirmation and offline delivery remain open.
