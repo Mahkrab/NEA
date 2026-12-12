@@ -1,0 +1,109 @@
+//! Reads relay events while the client waits for input or a forwarding response.
+
+use std::{
+    io,
+    sync::mpsc::{
+        self, Receiver, SyncSender
+    },
+    thread,
+    time::Duration,
+};
+
+use vayu::{
+    Error, Result,
+    relay::{PayloadKind, RelayConnection, RelayEvent, RelaySender, Route},
+};
+
+/// ### Maximum wait for a relay submission response
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// ### Events handled by the terminal and profile owner
+pub(super) enum Event {
+    Input(io::Result<Option<String>>),
+    Delivery(PayloadKind, Vec<u8>),
+    RelayLost(Error),
+}
+
+pub(super) struct Link {
+    sender: RelaySender,
+    responses: Receiver<Result<()>>,
+    failed: bool,
+}
+
+impl Link {
+    /// ### Separate forwarding responses from unsolicited deliveries
+    ///
+    /// #### Arguments
+    ///
+    /// * `connection` - Registered relay connection to split
+    /// * `events` - Channel for deliveries and connection failures
+    ///
+    /// #### Errors
+    ///
+    /// * `Error::RelayIo` if the connection cannot be split or the reader thread cannot start
+    pub(super) fn start(connection: RelayConnection, events: SyncSender<Event>) -> Result<Self> {
+        let (sender, mut reader) = connection.into_live()?;
+        let (replies, responses) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("vayu-receive".into())
+            .spawn(move || {
+                loop {
+                    let sent = match reader.next_event() {
+                        Ok(RelayEvent::Delivery { kind, bytes }) => events.send(Event::Delivery(kind, bytes)).is_ok(),
+                        Ok(RelayEvent::Accepted) => replies.try_send(Ok(())).is_ok(), // its okay...
+                        Err(Error::RelayRecipientDisconnected) => {
+                            replies.try_send(Err(Error::RelayRecipientDisconnected)).is_ok()
+                        }
+                        Err(error) => {
+                            drop(replies);
+                            let _ = events.send(Event::RelayLost(error));
+                            return;
+                        }
+                    };
+                    if !sent {
+                        break;
+                    }
+                }
+            })
+            .map_err(Error::RelayIo)?;
+        Ok(Self { sender, responses, failed: false })
+    }
+
+    /// ### Submit once and wait for the relay's response
+    ///
+    /// A transport failure leaves acceptance unknown and ends this session.
+    ///
+    /// #### Arguments
+    ///
+    /// * `route` - Destination advertised by the recipient
+    /// * `kind` - Type of encoded MLS payload
+    /// * `bytes` - Payload to submit
+    ///
+    /// #### Errors
+    ///
+    /// * `Error::RelayRecipientDisconnected` if the destination is unavailable
+    /// * Frame validation errors or `Error::RelayIo` if the submission or response fails
+    pub(super) fn forward(&mut self, route: Route, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
+        if let Err(error) = self.sender.submit(route, kind, bytes) {
+            self.failed = matches!(error, Error::RelayIo(_));
+            return Err(error);
+        }
+
+        match self.responses.recv_timeout(RESPONSE_TIMEOUT) {
+            Ok(response) => response,
+            Err(error) => {
+                self.failed = true;
+                let kind = match error {
+                    mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+                    mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+                };
+                Err(Error::RelayIo(kind.into()))
+            }
+        }
+    }
+
+    /// ### Report a failed submission or uncertain relay response
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+}

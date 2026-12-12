@@ -1,0 +1,352 @@
+//! Interactive commands and the active local delivery route.
+//!
+//! Contact pins and MLS state live in the protected profile. A peer's route
+//! and public key package are selected from an invitation during each session.
+
+use std::{
+    io::{self, Write},
+    sync::mpsc,
+    thread, mem,
+};
+
+use vayu::{
+    Error, Result as VayuResult,
+    invitation::Invitation,
+    profile::{Profile, ContactStatus, fingerprint},
+    relay::{PayloadKind, RelayConnection, Route},
+};
+
+use super::{
+    CliError, Result,
+    link::{Event, Link},
+};
+
+/// ### Interactive commands shown to the user
+const HELP: &str = "/share       Generate a fresh invitation and show my fingerprint.
+/add NAME    Paste their invitation and verify their fingerprint if needed.
+/chat        Start a conversation with the selected contact.
+/reset       Ask to remove the local conversation and keep contacts.
+/help        Show these commands.
+/quit        Close the client.
+
+Both clients use /share and /add before one uses /chat.
+Compare fingerprints in person or through an already trusted channel.
+Type a message on its own line. Use /send TEXT for text beginning with a slash.
+After reconnecting, exchange fresh invitations and use /add to refresh the routes.
+A saved conversation can resume without /chat.";
+
+/// ### Maximum UTF-8 message length in bytes
+const MAX_MESSAGE_BYTES: usize = 32 * 1024;
+
+/// ### Terminal input expected next
+#[derive(Default)]
+enum Prompt {
+    #[default]
+    Command,
+    Invitation(String),
+    Fingerprint(String, Invitation),
+    Reset,
+}
+
+impl Prompt {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Command => "> ",
+            Self::Invitation(_) => "Paste their invitation (or Enter to cancel): ",
+            Self::Fingerprint(..) => "Type their fingerprint from the trusted channel (or Enter to cancel): ",
+            Self::Reset => "Remove the local conversation? Type yes to confirm: ",
+        }
+    }
+}
+
+/// ### Profile and session-local destination, owned by the terminal thread
+struct Session {
+    profile: Profile,
+    route: Route,
+    peer: Option<(String, Invitation)>,
+    prompt: Prompt,
+    link: Link,
+}
+
+/// ### Read commands and display authenticated incoming messages while idle
+///
+/// #### Arguments
+///
+/// * `profile` - Unlocked profile used by the session
+/// * `connection` - Registered relay connection
+///
+/// #### Errors
+///
+/// * Terminal, profile or relay errors end the session
+pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
+    let (events, input) = mpsc::sync_channel(32);
+    let route = connection.route();
+    let link = Link::start(connection, events.clone()).map_err(CliError::RelayLost)?;
+    thread::Builder::new().name("vayu-input".into()).spawn(move || {
+        loop {
+            let mut line = String::new();
+            let input = io::stdin().read_line(&mut line).map(|length| (length != 0).then_some(line));
+            let done = !matches!(input, Ok(Some(_)));
+            if events.send(Event::Input(input)).is_err() || done {
+                break;
+            }
+        }
+    })?;
+
+    let mut session = Session { profile, route, peer: None, prompt: Prompt::Command, link };
+    println!("Connected to local relay. Type /help for commands.");
+    if let Some(contact) = session.profile.conversation_contact()? {
+        println!("Saved conversation with {}. Use /add to refresh their route.", display(&contact));
+    }
+    loop {
+        print!("{}", session.prompt.label());
+        io::stdout().flush()?;
+        match input.recv() {
+            Ok(Event::Input(line)) => {
+                let Some(line) = line? else { return Ok(()) };
+                match session.input(line.trim_end_matches(['\r', '\n'])) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(error) if session.link.failed() => {
+                        println!("Relay acceptance is unconfirmed.");
+                        return Err(CliError::RelayLost(error));
+                    }
+                    Err(error) => println!("Error: {error}"),
+                }
+            }
+            Ok(Event::Delivery(kind, bytes)) => {
+                println!();
+                if let Err(error) = session.delivery(kind, &bytes) {
+                    println!("Incoming payload rejected: {error}");
+                }
+            }
+            Ok(Event::RelayLost(error)) => {
+                println!();
+                return Err(CliError::RelayLost(error));
+            }
+            Err(_) => return Err(CliError::RelayLost(Error::RelayIo(io::ErrorKind::BrokenPipe.into()))),
+        }
+    }
+}
+
+impl Session {
+    /// ### Interpret a command, message or answer to a pending prompt
+    ///
+    /// #### Arguments
+    ///
+    /// * `line` - Command, message or response to the current prompt
+    ///
+    /// #### Errors
+    ///
+    /// * Contact, profile, invitation or relay errors are returned to the session
+    fn input(&mut self, line: &str) -> VayuResult<bool> {
+        match mem::take(&mut self.prompt) {
+            Prompt::Invitation(name) if !line.trim().is_empty() => self.add(name, line)?,
+            Prompt::Fingerprint(name, invitation) if !line.trim().is_empty() => {
+                if !line.trim().eq_ignore_ascii_case(&fingerprint(invitation.public_key())?) {
+                    println!("Fingerprint mismatch. Contact verification was cancelled.");
+                } else {
+                    self.profile.verify_contact(&name, invitation.public_key())?;
+                    self.select(name, invitation, "Contact verified");
+                }
+            }
+            Prompt::Reset if line.trim() == "yes" => {
+                self.profile.forget_conversation()?;
+                self.peer = None;
+                println!("Local conversation removed. Exchange fresh invitations before starting again.");
+            }
+            Prompt::Command => match line {
+                "" => {}
+                "/quit" => return Ok(true),
+                "/help" => println!("{HELP}"),
+                "/share" => self.share()?,
+                "/chat" => self.chat()?,
+                "/reset" => self.prompt = Prompt::Reset,
+                "/add" => println!("Usage: /add NAME"),
+                _ if line.starts_with("/add ") => {
+                    let name = line["/add ".len()..].trim();
+                    if name.is_empty() {
+                        return Err(Error::ContactNameRequired);
+                    }
+                    self.prompt = Prompt::Invitation(name.to_owned());
+                }
+                _ if line.starts_with("/send ") => self.message(&line["/send ".len()..])?,
+                _ if line.starts_with('/') => println!("Unknown command. Type /help for commands."),
+                _ => self.message(line)?,
+            },
+            _ => println!("Cancelled."),
+        }
+        Ok(false)
+    }
+
+    /// ### Print a public invitation and independently comparable fingerprint
+    ///
+    /// #### Errors
+    ///
+    /// * Profile, key-package or fingerprint errors prevent invitation generation
+    fn share(&mut self) -> VayuResult<()> {
+        let invitation = Invitation::share(&mut self.profile, self.route)?;
+        println!("Invitation: {invitation}");
+        println!("My fingerprint: {}", fingerprint(&self.profile.contact_key()?)?);
+        Ok(())
+    }
+
+    /// ### Check the whole invitation before consulting or updating trust
+    ///
+    /// #### Arguments
+    ///
+    /// * `name` - Local name for the contact
+    /// * `text` - Pasted invitation to validate
+    ///
+    /// #### Errors
+    ///
+    /// * Invitation validation, profile or fingerprint errors prevent selection
+    fn add(&mut self, name: String, text: &str) -> VayuResult<()> {
+        // Accept the label printed by /share when a whole output line is copied.
+        let text = text.trim().strip_prefix("Invitation:").unwrap_or(text).trim();
+        let invitation = Invitation::parse(text)?;
+        if invitation.public_key() == self.profile.contact_key()? {
+            return Err(Error::OwnContactKey);
+        }
+        if invitation.route() == self.route {
+            println!("That route points to this client. Use a current invitation from the same relay.");
+            return Ok(());
+        }
+
+        println!("Their fingerprint: {}", fingerprint(invitation.public_key())?);
+        // Record a changed key before prompting, even if the user cancels or quits.
+        match self.profile.check_contact_key(&name, invitation.public_key())? {
+            ContactStatus::Verified => {
+                self.select(name, invitation, "Contact already verified");
+                return Ok(());
+            }
+            ContactStatus::Unverified => println!("This contact is unverified."),
+            ContactStatus::KeyChanged => println!("Warning: {}", Error::ContactKeyChanged),
+        }
+        println!("Compare through a trusted channel before proceeding.");
+        self.prompt = Prompt::Fingerprint(name, invitation);
+        Ok(())
+    }
+
+    /// ### Select a verified peer's current route and package
+    ///
+    /// #### Arguments
+    ///
+    /// * `name` - Local name for the verified contact
+    /// * `invitation` - Validated invitation holding the current route
+    /// * `status` - Status displayed before selecting the peer
+    fn select(&mut self, name: String, invitation: Invitation, status: &str) {
+        println!("{status}. Selected {}.", display(&name));
+        self.peer = Some((name, invitation));
+    }
+
+    /// ### Create the group and send its Welcome through the relay
+    ///
+    /// #### Errors
+    ///
+    /// * Contact verification, group creation or relay errors prevent successful setup
+    fn chat(&mut self) -> VayuResult<()> {
+        let (name, invitation) = verified_peer(&self.profile, self.peer.as_ref())?;
+        let result = self.profile.invite_with(name, invitation.key_package(), |welcome| {
+            match self.link.forward(invitation.route(), PayloadKind::Welcome, &welcome) {
+                // An explicit rejection leaves the local group uncreated. If the reply
+                // was lost, keep the group in case the other client already joined.
+                Err(error @ (Error::RelayRecipientDisconnected | Error::RelayFrameTooLarge)) => Err(error),
+                outcome => Ok(outcome),
+            }
+        })?;
+        result?;
+        println!("Relay accepted the conversation invitation. Recipient confirmation is unavailable.");
+        Ok(())
+    }
+
+    /// ### Encrypt text for the active contact, then submit it for forwarding
+    ///
+    /// #### Arguments
+    ///
+    /// * `text` - UTF-8 message to encrypt and forward
+    ///
+    /// #### Errors
+    ///
+    /// * Contact, encryption, profile or relay errors prevent successful submission
+    fn message(&mut self, text: &str) -> VayuResult<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.len() > MAX_MESSAGE_BYTES {
+            println!("Message is too long (maximum {MAX_MESSAGE_BYTES} UTF-8 bytes).");
+            return Ok(());
+        }
+        let (name, invitation) = verified_peer(&self.profile, self.peer.as_ref())?;
+        let encrypted = self.profile.encrypt_for(name, text)?;
+        self.link.forward(invitation.route(), PayloadKind::Message, &encrypted)?;
+        println!("Relay accepted for forwarding. Recipient confirmation is unavailable.");
+        Ok(())
+    }
+
+    /// ### Authenticate a Welcome or message before announcing or displaying it
+    ///
+    /// #### Arguments
+    ///
+    /// * `kind` - Untrusted transport hint for the payload
+    /// * `bytes` - Encoded MLS Welcome or encrypted message
+    ///
+    /// #### Errors
+    ///
+    /// * Contact, authentication, decryption or profile storage errors reject the payload
+    fn delivery(&mut self, kind: PayloadKind, bytes: &[u8]) -> VayuResult<()> {
+        match kind {
+            PayloadKind::Welcome => {
+                let (name, _) = verified_peer(&self.profile, self.peer.as_ref())?;
+                self.profile.join(name, bytes)?;
+                println!("Conversation with {} ready.", display(name));
+            }
+            PayloadKind::Message => {
+                let name = self.profile.conversation_contact()?.ok_or(Error::NoActiveConversation)?;
+                let text = self.profile.receive(bytes)?;
+                println!("{}: {}", display(&name), display(&text));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// ### Require that the selected invitation still agrees with the stored pin
+///
+/// #### Arguments
+///
+/// * `profile` - Unlocked profile containing the trusted contact pin
+/// * `peer` - Selected contact and invitation, if any
+///
+/// #### Errors
+///
+/// * `Error::ContactUnverified` if no peer or trusted key is available
+/// * `Error::ContactKeyChanged` if the invitation no longer matches the pin
+/// * Database errors prevent reading the pin
+fn verified_peer<'a>(
+    profile: &Profile,
+    peer: Option<&'a (String, Invitation)>,
+) -> VayuResult<(&'a str, &'a Invitation)> {
+    let (name, invitation) = peer.ok_or(Error::ContactUnverified)?;
+    if profile.verified_contact_key(name)? != invitation.public_key() {
+        return Err(Error::ContactKeyChanged);
+    }
+    Ok((name, invitation))
+}
+
+/// ### Render terminal control characters as text
+///
+/// #### Arguments
+///
+/// * `text` - Text to display safely in the terminal
+fn display(text: &str) -> String {
+    let mut visible = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            visible.extend(character.escape_default());
+        } else {
+            visible.push(character);
+        }
+    }
+    visible
+}

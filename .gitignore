@@ -1,0 +1,17 @@
+__pycache__/
+build/
+venv/
+dev/
+.git/
+.vscode/
+archive/
+.env
+*.pyc
+.mkconfig/
+TODO
+.codex/
+AGENTS.md
+/Vayu/target/
+/docs/assets/guidance/
+/compiled/
+/tools/pdf/node_modules/
