@@ -166,3 +166,20 @@ cargo test --locked --manifest-path Vayu/Cargo.toml --no-default-features
 ```
 
 The CLI handles one active conversation per profile and both people need to be connected for delivery. Reconnecting changes the route, so the users need to exchange fresh invitations before sending again. The relay still runs on loopback, and receipt confirmation and offline delivery remain open.
+
+## Phase 5: testing the local messenger
+
+### A warning that didn't stop me sending
+
+For [O05](/docs/project/analysis/README.md#objectives-and-success-criteria), I ran `/add Watson` during a chat and pasted an invitation from a third profile. Vayu warned me that Watson's key had changed. I pressed Enter to cancel verification and sent another message. The original Watson still received it. I expected Vayu to block the send until I'd checked which key to trust.
+
+The [profile test](/Vayu/tests/profile.rs) checked that a change blocked sending, even after a restart. The terminal test only checked for a warning. In the [Phase 4 code](https://github.com/Mahkrab/NEA/blob/51a8bf3bc757aa216e792a63c19898a83912daf6/Vayu/src/cli/session.rs#L217-L228), `/add` read the saved key and printed a warning without recording the change.
+
+I added a [terminal test](/Vayu/tests/cli.rs) to repeat those steps. The next send printed `Relay accepted for forwarding.` I changed [`/add`](/Vayu/src/cli/session.rs) to run the [profile's existing check](/Vayu/src/profile/contacts.rs) before asking for a fingerprint.
+
+```diff
+- match self.profile.verified_contact_key(&name) {
++ match self.profile.check_contact_key(&name, invitation.public_key())? {
+```
+
+The profile now keeps the original key and saves the warning. On the next run the send failed with `Contact key has changed and needs verification`. The warning survived a restart. I could verify the original key and carry on, or verify the replacement and start a new conversation. [Test results](/docs/project/testing/README.md#milestone-1-local-messaging)

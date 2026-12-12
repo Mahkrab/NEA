@@ -64,7 +64,7 @@ fn modified_ciphertext_is_rejected_without_plaintext() -> Result<()> {
     Ok(())
 }
 
-/// ### Check unrelated client cannot join from welcome
+/// ### Check an unrelated client cannot join or decrypt the conversation
 #[test]
 fn unrelated_client_cannot_join_from_welcome() -> Result<()> {
     let mut sender = Client::new()?;
@@ -82,6 +82,15 @@ fn unrelated_client_cannot_join_from_welcome() -> Result<()> {
     ));
     assert!(unrelated.group.is_none());
     recipient.join(&welcome, sender.contact_key())?;
+
+    // Give the unrelated client its own working group before trying the other group's message.
+    let mut other = Client::new()?;
+    let other_welcome = other.invite(&unrelated.key_package()?, unrelated.contact_key())?;
+    unrelated.join(&other_welcome, other.contact_key())?;
+    let message = sender.encrypt("For the original recipient")?;
+    assert!(matches!(unrelated.receive(&message), Err(Error::OpenMls { .. })));
+    assert_eq!(recipient.receive(&message)?, "For the original recipient");
+    assert_eq!(unrelated.receive(&other.encrypt("Separate chat")?)?, "Separate chat");
     Ok(())
 }
 

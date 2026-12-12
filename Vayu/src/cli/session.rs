@@ -12,7 +12,7 @@ use std::{
 use vayu::{
     Error, Result as VayuResult,
     invitation::Invitation,
-    profile::{Profile, fingerprint},
+    profile::{Profile, ContactStatus, fingerprint},
     relay::{PayloadKind, RelayConnection, Route},
 };
 
@@ -214,14 +214,14 @@ impl Session {
         }
 
         println!("Their fingerprint: {}", fingerprint(invitation.public_key())?);
-        match self.profile.verified_contact_key(&name) {
-            Ok(key) if key == invitation.public_key() => {
+        // Record a changed key before prompting, even if the user cancels or quits.
+        match self.profile.check_contact_key(&name, invitation.public_key())? {
+            ContactStatus::Verified => {
                 self.select(name, invitation, "Contact already verified");
                 return Ok(());
             }
-            Err(Error::ContactUnverified) => println!("This contact is unverified."),
-            Ok(_) | Err(Error::ContactKeyChanged) => println!("Warning: {}", Error::ContactKeyChanged),
-            Err(error) => return Err(error),
+            ContactStatus::Unverified => println!("This contact is unverified."),
+            ContactStatus::KeyChanged => println!("Warning: {}", Error::ContactKeyChanged),
         }
         println!("Compare through a trusted channel before proceeding.");
         self.prompt = Prompt::Fingerprint(name, invitation);

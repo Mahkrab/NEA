@@ -107,6 +107,12 @@ def build(paths, destination, combined, temp):
                     diagram.write_text(node['c'][1], encoding='utf-8')
                     run([MMDC, '-i', diagram, '-o', image, '-b', 'white', '-s', '2'], stdout=subprocess.DEVNULL)
                 return {'t': 'Para', 'c': [{'t': 'Image', 'c': [['', [], []], [{'t': 'Str', 'c': 'Mermaid diagram'}], [str(image), '']]}]}
+            elif kind == 'Table':
+                # GFM leaves widths unspecified, so LaTeX otherwise puts each cell on one line.
+                columns = node['c'][2]
+                if columns and all(width['t'] == 'ColWidthDefault' for _, width in columns):
+                    for column in columns:
+                        column[1] = {'t': 'ColWidth', 'c': 1 / len(columns)}
             elif kind in ('Link', 'Image'):
                 target = node['c'][2][0]
                 parts = urlsplit(target)

@@ -37,11 +37,14 @@ fn protected_profiles_exchange_mls_payloads_through_the_relay() -> Result<()> {
     let delivered = deliver(&mut bell_connection, &mut watson_connection, PayloadKind::Message, &altered)?;
     assert!(matches!(watson.receive(&delivered), Err(Error::OpenMls { .. })));
     let delivered = deliver(&mut bell_connection, &mut watson_connection, PayloadKind::Message, &encrypted)?;
+    // Check the actual forwarded bytes before either recipient decrypts them.
+    assert!(!delivered.windows(text.len()).any(|part| part == text.as_bytes()));
     assert_eq!(watson.receive(&delivered)?, text);
 
     let reply = "Loud and clear, Bell.";
     let encrypted = watson.encrypt(reply)?;
     let delivered = deliver(&mut watson_connection, &mut bell_connection, PayloadKind::Message, &encrypted)?;
+    assert!(!delivered.windows(reply.len()).any(|part| part == reply.as_bytes()));
     assert_eq!(bell.receive(&delivered)?, reply);
     Ok(())
 }

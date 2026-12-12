@@ -286,16 +286,6 @@ mod terminal {
         bell.until("Contact key has not been verified");
         bell.verify("Watson", &format!("Invitation: {watson_invite}"), &watson_fingerprint);
 
-        let mut other = Terminal::create(&directory.path().join("other"), &port);
-        let (other_invite, _) = other.share();
-        bell.add("Watson", &other_invite);
-        bell.until("Contact key has changed and needs verification");
-        bell.until("Type their fingerprint from the trusted channel");
-        bell.line(&watson_fingerprint);
-        bell.until("Fingerprint mismatch.");
-        other.line("/quit");
-        other.exit(true);
-
         let mut decoded = URL_SAFE_NO_PAD.decode(watson_invite.strip_prefix("vayu1:").unwrap()).unwrap();
         decoded[8] ^= 1;
         bell.add("Watson", &format!("vayu1:{}", URL_SAFE_NO_PAD.encode(&decoded)));
@@ -347,6 +337,107 @@ mod terminal {
         watson.until("Relay connection lost.");
         bell.exit(false);
         watson.exit(false);
+    }
+
+    /// ### Reject altered ciphertext without displaying the message or losing the original
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn tampered_message_is_rejected_before_display() -> vayu::Result<()> {
+        use vayu::{
+            invitation::Invitation,
+            profile::{Profile, fingerprint},
+            relay::{PayloadKind, RelayConnection, RelayEvent},
+        };
+
+        let directory = tempfile::tempdir()?;
+        let (_relay, port) = relay();
+        let mut watson = Terminal::create(&directory.path().join("watson"), &port);
+        // Use the client API on Bell's side so the test can change one byte before submission.
+        let mut bell = Profile::create(&directory.path().join("bell"), PASSPHRASE)?;
+        let mut connection = RelayConnection::connect(port.parse().unwrap())?;
+        let token = Invitation::share(&mut bell, connection.route())?;
+        watson.verify("Bell", &token, &fingerprint(&bell.contact_key()?)?);
+        let peer = Invitation::parse(&watson.share().0)?;
+        bell.verify_contact("Watson", peer.public_key())?;
+        let welcome = bell.invite("Watson", peer.key_package())?;
+        connection.submit(peer.route(), PayloadKind::Welcome, &welcome)?;
+        assert_eq!(connection.next_event()?, RelayEvent::Accepted);
+        watson.until("Conversation with Bell ready.");
+        watson.until("> ");
+
+        let text = "Only show this after authentication";
+        let original = bell.encrypt(text)?;
+        let mut altered = original.clone();
+        *altered.last_mut().unwrap() ^= 1;
+        connection.submit(peer.route(), PayloadKind::Message, &altered)?;
+        assert_eq!(connection.next_event()?, RelayEvent::Accepted);
+        let output = watson.until("> ");
+        assert!(output.contains("Incoming payload rejected:"));
+        assert!(!output.contains(text));
+        assert!(!output.contains("Bell: "));
+
+        connection.submit(peer.route(), PayloadKind::Message, &original)?;
+        assert_eq!(connection.next_event()?, RelayEvent::Accepted);
+        watson.until(&format!("Bell: {text}"));
+        Ok(())
+    }
+
+    /// ### Block an active chat after a key change until a fingerprint is verified again
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn changed_key_blocks_sending_until_verified() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_relay, port) = relay();
+        let bell_path = directory.path().join("bell");
+        let mut bell = Terminal::create(&bell_path, &port);
+        let mut watson = Terminal::create(&directory.path().join("watson"), &port);
+        let mut replacement = Terminal::create(&directory.path().join("replacement"), &port);
+        let (bell_invite, bell_fingerprint) = bell.share();
+        let (watson_invite, watson_fingerprint) = watson.share();
+        let (new_invite, new_fingerprint) = replacement.share();
+        watson.verify("Bell", &bell_invite, &bell_fingerprint);
+        bell.verify("Watson", &watson_invite, &watson_fingerprint);
+        bell.line("/chat");
+        bell.until("Relay accepted the conversation invitation.");
+        watson.until("Conversation with Bell ready.");
+        bell.line("Before the change");
+        bell.until("Relay accepted for forwarding.");
+        watson.until("Bell: Before the change");
+
+        // Neither cancelling nor mistyping the fingerprint should unblock the old route.
+        for (answer, outcome) in [("", "Cancelled."), (watson_fingerprint.as_str(), "Fingerprint mismatch.")] {
+            bell.add("Watson", &new_invite);
+            bell.until("Warning: Contact key has changed and needs verification");
+            bell.until("Type their fingerprint from the trusted channel");
+            bell.line(answer);
+            bell.until(outcome);
+            bell.until("> ");
+            bell.line("Should be blocked");
+            let response = bell.until("> ");
+            assert!(response.contains("Error: Contact key has changed and needs verification"), "{response}");
+            assert!(!response.contains("Relay accepted"));
+        }
+
+        bell.line("/quit");
+        bell.exit(true);
+        let mut bell = Terminal::client(&bell_path, &port);
+        bell.hidden("Profile passphrase: ", PASSPHRASE);
+        bell.until("Saved conversation with Watson.");
+        // The old key still matches the stored key, so only a saved warning forces this prompt.
+        let (fresh_watson, _) = watson.share();
+        bell.add("Watson", &fresh_watson);
+        bell.until("Warning: Contact key has changed and needs verification");
+        bell.until("Type their fingerprint from the trusted channel");
+        bell.line("");
+        bell.until("Cancelled.");
+
+        let (fresh_bell, _) = bell.share();
+        replacement.verify("Bell", &fresh_bell, &bell_fingerprint);
+        bell.verify("Watson", &new_invite, &new_fingerprint);
+        bell.line("/chat");
+        replacement.until("Conversation with Bell ready.");
+        bell.line("New conversation");
+        replacement.until("Bell: New conversation");
     }
 
     /// ### Exercise protected profile creation with SQLCipher disabled
