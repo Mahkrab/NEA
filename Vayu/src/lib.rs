@@ -2,6 +2,7 @@
 
 mod client;
 mod error;
+pub mod invitation;
 pub mod profile;
 pub mod relay;
 

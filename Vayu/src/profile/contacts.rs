@@ -1,5 +1,5 @@
-//! Local pins for signing keys verified by the user through a trusted channel. 
-//! Do not let bowling balls anywhere near this file. 
+//! Local pins for signing keys verified by the user through a trusted channel.
+//! Do not let bowling balls anywhere near this file.
 
 use std::fmt::Write;
 
@@ -52,6 +52,24 @@ pub fn fingerprint(public_key: &[u8]) -> Result<String> {
 
 /// ### Manage verified contacts in a profile
 impl Profile {
+    /// ### Read a trusted contact pin without changing verification state
+    ///
+    /// Returns [`Error::ContactUnverified`] for a missing pin and
+    /// [`Error::ContactKeyChanged`] while a change warning is unresolved.
+    ///
+    /// #### Arguments
+    ///
+    /// * `name` - Local name of the contact
+    ///
+    /// #### Errors
+    ///
+    /// * `Error::ContactUnverified` if there is no stored pin
+    /// * `Error::ContactKeyChanged` if a warning is unresolved
+    /// * `Error::Database` if the contact record cannot be read
+    pub fn verified_contact_key(&self, name: &str) -> Result<Vec<u8>> {
+        trusted_key(&self.connection, name)
+    }
+
     /// ### Record an independently verified contact key
     ///
     /// Compare the fingerprint through a trusted channel first. This clears any change
@@ -146,7 +164,7 @@ fn check_key_length(key: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// ### Look up a contact pin and its warning state, Ooooo 
+/// ### Look up a contact pin and its warning state, Ooooo
 ///
 /// #### Arguments
 ///

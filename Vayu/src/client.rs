@@ -10,7 +10,7 @@ mod tests;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, ContentType, CredentialWithKey, GroupId, KeyPackage, KeyPackageIn, MlsGroup,
     MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn, MlsMessageIn, OpenMlsRand, ProcessedMessageContent,
-    ProtocolVersion, StagedWelcome, WireFormat,
+    ProtocolVersion, StagedWelcome, WireFormat, OpenMlsCrypto,
     tls_codec::{Deserialize, Serialize},
 };
 use openmls_basic_credential::SignatureKeyPair;
@@ -20,6 +20,18 @@ use crate::{Error, Result};
 
 /// ### MLS cipher suite used for identities and conversations
 const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+
+/// ### Validate the encoding, signature, lifetime and cipher suite of an MLS key package
+pub(super) fn validate_package(crypto: &impl OpenMlsCrypto, bytes: &[u8]) -> Result<KeyPackage> {
+    let package = KeyPackageIn::tls_deserialize_exact(bytes)
+        .map_err(|error| Error::openmls("decode the key package", error))?
+        .validate(crypto, ProtocolVersion::Mls10)
+        .map_err(|error| Error::openmls("validate the key package", error))?;
+    if package.ciphersuite() != CIPHERSUITE {
+        return Err(Error::UnsupportedKeyPackageCipherSuite);
+    }
+    Ok(package)
+}
 
 /// ### Client identity and conversation
 ///
@@ -152,14 +164,7 @@ where
     /// * [`Error::OpenMls`] if decoding or validating the package fails
     /// * [`Error::UnsupportedKeyPackageCipherSuite`] if the package uses a different cipher suite
     pub(super) fn validate_package(&self, key_package: &[u8]) -> Result<KeyPackage> {
-        let package = KeyPackageIn::tls_deserialize_exact(key_package)
-            .map_err(|error| Error::openmls("decode the key package", error))?
-            .validate(self.provider.crypto(), ProtocolVersion::Mls10)
-            .map_err(|error| Error::openmls("validate the key package", error))?;
-        if package.ciphersuite() != CIPHERSUITE {
-            return Err(Error::UnsupportedKeyPackageCipherSuite);
-        }
-        Ok(package)
+        validate_package(self.provider.crypto(), key_package)
     }
 
     /// ### Create a group and return its Welcome

@@ -31,6 +31,10 @@ pub enum Error {
     InvalidContactKey,
     /// The contact key belongs to the current profile.
     OwnContactKey,
+    /// The public invitation has invalid encoding, fields or version.
+    InvalidInvitation,
+    /// The invitation identity does not match the signed key package.
+    InvitationIdentityMismatch,
     /// No verified key is stored for the selected contact.
     ContactUnverified,
     /// The contact key differs from the pin or a previous change still needs verification.
@@ -98,6 +102,8 @@ impl fmt::Display for Error {
             Self::ContactNameRequired => "A contact needs a local name",
             Self::InvalidContactKey => "Expected a 32-byte Ed25519 public key",
             Self::OwnContactKey => "A contact must have a different key from this profile",
+            Self::InvalidInvitation => "Invalid contact invitation",
+            Self::InvitationIdentityMismatch => "Invitation identity does not match its signed key package",
             Self::ContactUnverified => "Contact key has not been verified",
             Self::ContactKeyChanged => "Contact key has changed and needs verification",
             Self::ConversationAlreadyExists => "The client already has a conversation",

@@ -25,6 +25,23 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Route(u64);
 
+impl Route {
+    /// ### Decode a nonzero connection route from public invitation bytes
+    ///
+    /// #### Arguments
+    ///
+    /// * `bytes` - Big-endian route value; zero is rejected
+    pub(crate) fn from_bytes(bytes: [u8; 8]) -> Option<Self> {
+        let value = u64::from_be_bytes(bytes);
+        (value != 0).then_some(Self(value))
+    }
+
+    /// ### Encode the connection route for a public invitation
+    pub(crate) fn to_bytes(self) -> [u8; 8] {
+        self.0.to_be_bytes()
+    }
+}
+
 /// ### Purpose of a forwarded payload
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadKind {
@@ -83,6 +100,16 @@ impl RelayConnection {
         self.route
     }
 
+    /// ### Split an interactive connection into a sender and a blocking event reader
+    ///
+    /// The reader can wait through idle periods. Dropping the sender shuts down the
+    /// socket and wakes the reader. Returns [`Error::RelayIo`] if configuration fails.
+    pub fn into_live(self) -> Result<(RelaySender, RelayReader)> {
+        self.stream.set_read_timeout(None).map_err(Error::RelayIo)?;
+        let reader = RelayReader(self.stream.try_clone().map_err(Error::RelayIo)?);
+        Ok((RelaySender(self), reader))
+    }
+
     /// ### Submit one payload for forwarding
     ///
     /// Read the relay response with [`Self::next_event`]. Deliveries from other
@@ -126,17 +153,67 @@ impl RelayConnection {
     /// Errors other than recipient unavailability close this connection. If a
     /// response was lost, acceptance of the submission is unconfirmed.
     pub fn next_event(&mut self) -> Result<RelayEvent> {
-        let result = frame::read(&self.stream).and_then(|frame| match frame.kind {
-            Kind::Welcome => Ok(RelayEvent::Delivery { kind: PayloadKind::Welcome, bytes: frame.bytes }),
-            Kind::Message => Ok(RelayEvent::Delivery { kind: PayloadKind::Message, bytes: frame.bytes }),
-            Kind::Accepted => Ok(RelayEvent::Accepted),
-            Kind::Disconnected => Err(Error::RelayRecipientDisconnected),
-            Kind::Registered | Kind::Invalid => Err(Error::InvalidRelayFrame),
-            Kind::TooLarge => Err(Error::RelayFrameTooLarge),
-        });
-        if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected)) {
-            let _ = self.stream.shutdown(Shutdown::Both);
-        }
-        result
+        next_event(&self.stream)
     }
+}
+
+/// ### Write half of a live relay connection
+pub struct RelaySender(RelayConnection);
+
+impl RelaySender {
+    /// ### Submit a payload while another thread reads the response
+    ///
+    /// See [`RelayConnection::submit`] for errors and acceptance semantics.
+    ///
+    /// #### Arguments
+    ///
+    /// * `destination` - Recipient route assigned by the relay
+    /// * `kind` - Transport hint for the MLS payload
+    /// * `bytes` - Encoded payload to submit
+    pub fn submit(&mut self, destination: Route, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
+        self.0.submit(destination, kind, bytes)
+    }
+}
+
+impl Drop for RelaySender {
+    fn drop(&mut self) {
+        let _ = self.0.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// ### Read half of a live relay connection
+pub struct RelayReader(TcpStream);
+
+impl RelayReader {
+    /// ### Block until a delivery, response or socket error arrives
+    ///
+    /// See [`RelayConnection::next_event`] for the meaning of each event and error.
+    pub fn next_event(&mut self) -> Result<RelayEvent> {
+        next_event(&self.0)
+    }
+}
+
+/// ### Interpret a frame and close the stream if the protocol cannot continue
+///
+/// #### Arguments
+///
+/// * `stream` - Connection from which to read a frame
+///
+/// #### Errors
+///
+/// * Frame errors or `Error::RelayIo` if the protocol cannot continue
+/// * `Error::RelayRecipientDisconnected` if the recipient is unavailable
+fn next_event(stream: &TcpStream) -> Result<RelayEvent> {
+    let result = frame::read(stream).and_then(|frame| match frame.kind {
+        Kind::Welcome => Ok(RelayEvent::Delivery { kind: PayloadKind::Welcome, bytes: frame.bytes }),
+        Kind::Message => Ok(RelayEvent::Delivery { kind: PayloadKind::Message, bytes: frame.bytes }),
+        Kind::Accepted => Ok(RelayEvent::Accepted),
+        Kind::Disconnected => Err(Error::RelayRecipientDisconnected),
+        Kind::Registered | Kind::Invalid => Err(Error::InvalidRelayFrame),
+        Kind::TooLarge => Err(Error::RelayFrameTooLarge),
+    });
+    if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected)) {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    result
 }

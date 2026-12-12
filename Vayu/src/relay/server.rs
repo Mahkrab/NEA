@@ -21,7 +21,7 @@ use super::{
 /// ### Connected peers indexed by their relay-assigned route
 type Routes = Mutex<HashMap<Route, Arc<Peer>>>;
 
-/// ### Running relay bound to an ephemeral IPv4 loopback port
+/// ### Running relay bound to an IPv4 loopback port
 ///
 /// Dropping the relay stops the listener and shuts down its client sockets.
 pub struct LocalRelay {
@@ -39,7 +39,18 @@ impl LocalRelay {
     ///
     /// * [`Error::RelayIo`] if the listener cannot be configured or started
     pub fn start() -> Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(Error::RelayIo)?;
+        Self::bind(0)
+    }
+
+    /// ### Start a relay on the specified loopback port
+    ///
+    /// Port zero requests an available port. Returns [`Error::RelayIo`] on failure.
+    ///
+    /// #### Arguments
+    ///
+    /// * `port` - Loopback port to bind, or zero to select an available port
+    pub fn bind(port: u16) -> Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(Error::RelayIo)?;
         let port = listener.local_addr().map_err(Error::RelayIo)?.port();
         listener.set_nonblocking(true).map_err(Error::RelayIo)?;
         let routes = Arc::new(Routes::default());

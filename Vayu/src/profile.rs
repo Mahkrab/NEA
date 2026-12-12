@@ -34,7 +34,7 @@ const DATABASE_NAME: &str = "profile.db";
 /// Contains the identity, verified contacts and MLS state.
 ///
 /// Drop the profile to close the database. Passphrases are supplied by the
-/// caller. 
+/// caller.
 pub struct Profile {
     connection: Connection,
 }
@@ -53,11 +53,27 @@ impl Profile {
         Ok(dirs.data_local_dir().join("profile"))
     }
 
+    /// ### Check whether the selected directory contains a profile file
+    ///
+    /// A damaged file still counts as an existing profile. Returns [`Error::Io`]
+    /// if the path cannot be inspected.
+    ///
+    /// #### Arguments
+    ///
+    /// * `directory` - Directory to inspect for the profile file
+    pub fn exists(directory: &Path) -> Result<bool> {
+        match fs::symlink_metadata(directory.join(DATABASE_NAME)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// ### Create and uncock a profile
     ///
     /// An existing profile is never overwritten.
     ///
-    /// #### Arguments, well let me think... 
+    /// #### Arguments, well let me think...
     ///
     /// * `directory` - Directory in which to create the profile
     /// * `passphrase` - Non-empty passphrase used to protect the database
@@ -127,8 +143,7 @@ impl Profile {
     pub fn contact_key(&self) -> Result<Vec<u8>> {
         Ok(self
             .connection
-            .query_row("SELECT public_key FROM profile WHERE singleton = 1", [], |row| row.get(0))?
-        )
+            .query_row("SELECT public_key FROM profile WHERE singleton = 1", [], |row| row.get(0))?)
     }
 
     /// ### Read the opaque MLS credential identifier
@@ -172,6 +187,26 @@ impl Profile {
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if stored MLS state is missing
     /// * [`Error::Database`] or [`Error::OpenMls`] if package validation, setup or storage fails
     pub fn invite(&mut self, contact: &str, key_package: &[u8]) -> Result<Vec<u8>> {
+        self.invite_with(contact, key_package, Ok)
+    }
+
+    /// ### Create a Welcome and run an operation before committing the new group
+    ///
+    /// See [`Self::invite`] for validation and trust errors. An error from
+    /// `forward` discards the new group. External effects of `forward` cannot
+    /// be undone if the database commit fails.
+    ///
+    /// #### Arguments
+    ///
+    /// * `contact` - Local name of the verified contact
+    /// * `key_package` - Encoded package from that contact
+    /// * `forward` - Operation called with the Welcome before the transaction commits
+    pub fn invite_with<T>(
+        &mut self,
+        contact: &str,
+        key_package: &[u8],
+        forward: impl FnOnce(Vec<u8>) -> Result<T>,
+    ) -> Result<T> {
         self.update(|db| {
             let mut client = load_client(db)?;
             let package = client.validate_package(key_package)?;
@@ -184,7 +219,7 @@ impl Profile {
             }
             let welcome = client.invite_package(package)?;
             bind_conversation(db, contact, &client)?;
-            Ok(Ok(welcome))
+            Ok(Ok(forward(welcome)?))
         })?
     }
 
@@ -228,9 +263,63 @@ impl Profile {
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if stored MLS state is missing
     /// * [`Error::Database`] or [`Error::OpenMls`] if encryption, encoding or storage fails
     pub fn encrypt(&mut self, text: &str) -> Result<Vec<u8>> {
+        self.encrypt_message(None, text)
+    }
+
+    /// ### Encrypt only if the selected contact matches the active conversation
+    ///
+    /// Returns the errors from [`Self::encrypt`], with [`Error::NoActiveConversation`]
+    /// also covering a conversation with a different contact.
+    ///
+    /// #### Arguments
+    ///
+    /// * `contact` - Local name expected for the active conversation
+    /// * `text` - UTF-8 message to encrypt
+    pub fn encrypt_for(&mut self, contact: &str, text: &str) -> Result<Vec<u8>> {
+        self.encrypt_message(Some(contact), text)
+    }
+
+    /// ### Commit the ratchet before returning ciphertext to the caller
+    ///
+    /// #### Arguments
+    ///
+    /// * `contact` - Required active contact, or none to use the current conversation
+    /// * `text` - UTF-8 message to encrypt
+    ///
+    /// #### Errors
+    ///
+    /// * The active conversation or contact is unavailable or untrusted
+    /// * Encryption or database operations fail
+    fn encrypt_message(&mut self, contact: Option<&str>, text: &str) -> Result<Vec<u8>> {
         self.update(|db| {
-            require_trusted_conversation(db)?;
+            let active = require_trusted_conversation(db)?;
+            if contact.is_some_and(|contact| contact != active) {
+                return Err(Error::NoActiveConversation);
+            }
             load_client(db)?.encrypt(text)
+        })
+    }
+
+    /// ### Read the local name bound to the active conversation, if any
+    ///
+    /// #### Errors
+    ///
+    /// * `Error::Database` if the profile record cannot be read
+    pub fn conversation_contact(&self) -> Result<Option<String>> {
+        conversation_contact(&self.connection)
+    }
+
+    /// ### Delete the local conversation while retaining the profile and contacts
+    ///
+    /// #### Errors
+    ///
+    /// * Stored MLS state cannot be loaded or deleted
+    /// * The database update or commit fails
+    pub fn forget_conversation(&mut self) -> Result<()> {
+        self.update(|db| {
+            load_client(db)?.forget_group()?;
+            db.execute("UPDATE profile SET group_id = NULL, contact_name = NULL WHERE singleton = 1", [])?;
+            Ok(())
         })
     }
 
@@ -338,8 +427,8 @@ fn conversation_contact(db: &Connection) -> Result<Option<String>> {
 /// * [`Error::NoActiveConversation`] if there is no active conversation
 /// * [`Error::ContactUnverified`] or [`Error::ContactKeyChanged`] if the contact is untrusted
 /// * [`Error::Database`] if the database cannot be read
-fn require_trusted_conversation(db: &Connection) -> Result<()> {
+fn require_trusted_conversation(db: &Connection) -> Result<String> {
     let contact = conversation_contact(db)?.ok_or(Error::NoActiveConversation)?;
     contacts::trusted_key(db, &contact)?;
-    Ok(())
+    Ok(contact)
 }
