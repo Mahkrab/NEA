@@ -174,11 +174,25 @@ impl Profile {
     /// * [`Error::MailboxKeyUnavailable`] if the key is missing, damaged or has changed since unlock
     /// * [`Error::Database`] if reading the key fails
     pub(crate) fn sign_login(&self, challenge: &[u8; 32]) -> Result<[u8; 64]> {
+        self.sign_mailbox(&login_message(self.mailbox.as_bytes(), challenge))
+    }
+
+    /// ### Sign a labelled login or receipt with the original mailbox key
+    ///
+    /// #### Arguments
+    ///
+    /// * `message` - Protocol label and fixed-width fields prepared by Vayu
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::MailboxKeyUnavailable`] if the saved key is absent, damaged or changed
+    /// * [`Error::Database`] if reading the key fails
+    pub(crate) fn sign_mailbox(&self, message: &[u8]) -> Result<[u8; 64]> {
         let key = load_key(&self.connection)?;
         if key.verifying_key().as_bytes() != self.mailbox.as_bytes() {
             return Err(Error::MailboxKeyUnavailable);
         }
-        Ok(key.sign(&login_message(self.mailbox.as_bytes(), challenge)).to_bytes())
+        Ok(key.sign(message).to_bytes())
     }
 }
 

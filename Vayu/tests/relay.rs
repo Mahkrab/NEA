@@ -2,6 +2,8 @@
 
 #[path = "relay/login.rs"]
 mod login;
+#[path = "relay/receipts.rs"]
+mod receipts;
 
 use std::{
     io::{Read, Write},
@@ -42,11 +44,22 @@ fn protected_profiles_exchange_mls_payloads_through_the_relay() -> Result<()> {
     let mut altered = encrypted.clone();
     *altered.last_mut().unwrap() ^= 1;
     let delivered = deliver(&mut bell_connection, &mut watson_connection, PayloadKind::Message, &altered)?;
-    assert!(matches!(watson.receive(&delivered), Err(Error::OpenMls { .. })));
+    assert!(matches!(watson.receive_with_receipt(&delivered), Err(Error::OpenMls { .. })));
     let delivered = deliver(&mut bell_connection, &mut watson_connection, PayloadKind::Message, &encrypted)?;
     // Check the actual forwarded bytes before either recipient decrypts them.
     assert!(!delivered.windows(text.len()).any(|part| part == text.as_bytes()));
-    assert_eq!(watson.receive(&delivered)?, text);
+    let (received, receipt) = watson.receive_with_receipt(&delivered)?;
+    assert_eq!(received, text);
+    // A receipt prepared by Watson cannot be sent on Bell's authenticated socket.
+    assert!(matches!(bell_connection.acknowledge(receipt), Err(Error::MailboxKeyUnavailable)));
+
+    // Encrypting the same words again creates a new message with its own receipt.
+    let repeated = bell.encrypt(text)?;
+    assert_ne!(encrypted, repeated);
+    let delivered = deliver(&mut bell_connection, &mut watson_connection, PayloadKind::Message, &repeated)?;
+    let (received, receipt) = watson.receive_with_receipt(&delivered)?;
+    assert_eq!(received, text);
+    watson_connection.acknowledge(receipt)?;
 
     let reply = "Loud and clear, Bell.";
     let encrypted = watson.encrypt(reply)?;
@@ -104,20 +117,22 @@ fn deliver(
 #[test]
 fn rejects_malformed_and_oversized_input() -> Result<()> {
     let relay = LocalRelay::start()?;
-    let mut weak_key = wire_header(35, 4, 3).to_vec();
+    let mut weak_key = wire_header(35, 5, 3).to_vec();
     weak_key.extend([0; 32]);
     let mut truncated = message_frame(login::address(2), b"x");
     truncated.pop();
     let too_large = (35 + MAX_PAYLOAD_BYTES as u32).to_be_bytes();
     for (data, close_write, response) in [
-        (wire_header(2, 4, 3).to_vec(), false, 6),  // missing mailbox
-        (wire_header(35, 3, 3).to_vec(), false, 6), // previous live-only protocol
-        (wire_header(35, 5, 3).to_vec(), false, 6), // future version
-        (wire_header(35, 4, 0xff).to_vec(), false, 6),
-        (wire_header(2, 4, 4).to_vec(), false, 6),  // forged acceptance
-        (wire_header(2, 4, 12).to_vec(), false, 6), // forged queue response
-        (wire_header(2, 4, 13).to_vec(), false, 6), // forged rejection
-        (wire_header(35, 4, 3).to_vec(), true, 6),  // truncated mailbox
+        (wire_header(2, 5, 3).to_vec(), false, 6),  // missing mailbox
+        (wire_header(35, 4, 3).to_vec(), false, 6), // previous protocol without receipts
+        (wire_header(35, 6, 3).to_vec(), false, 6), // future version
+        (wire_header(35, 5, 0xff).to_vec(), false, 6),
+        (wire_header(2, 5, 4).to_vec(), false, 6),   // forged acceptance
+        (wire_header(2, 5, 12).to_vec(), false, 6),  // forged queue response
+        (wire_header(2, 5, 13).to_vec(), false, 6),  // forged rejection
+        (wire_header(97, 5, 14).to_vec(), false, 6), // short receipt
+        (wire_header(99, 5, 14).to_vec(), false, 6), // oversized receipt
+        (wire_header(35, 5, 3).to_vec(), true, 6),   // truncated mailbox
         (message_frame(login::address(2), &[]), false, 6),
         (weak_key, false, 6),
         (truncated, true, 6),
@@ -131,7 +146,7 @@ fn rejects_malformed_and_oversized_input() -> Result<()> {
         // For oversized input, the length alone is enough to reject the frame.
         let mut reply = [0; 6];
         stream.read_exact(&mut reply)?;
-        assert_eq!(reply, wire_header(2, 4, response));
+        assert_eq!(reply, wire_header(2, 5, response));
         assert_eq!(stream.read(&mut [0])?, 0);
     }
 
@@ -142,7 +157,7 @@ fn rejects_malformed_and_oversized_input() -> Result<()> {
     sender.write_all(&message)?;
     let mut response = [0; 6];
     sender.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(2, 4, 4));
+    assert_eq!(response, wire_header(2, 5, 4));
     let mut received = vec![0; message.len()];
     recipient.read_exact(&mut received)?;
     assert_eq!(received, message);
@@ -166,7 +181,7 @@ fn reconnect_collects_in_order_and_keeps_unconfirmed_copies() -> Result<()> {
     for frame in [&first, &other, &second] {
         sender.write_all(frame)?;
         sender.read_exact(&mut response)?;
-        assert_eq!(response, wire_header(2, 4, 12));
+        assert_eq!(response, wire_header(2, 5, 12));
     }
 
     let (mut owner, address) = raw_client(&relay, 2)?;
@@ -175,7 +190,7 @@ fn reconnect_collects_in_order_and_keeps_unconfirmed_copies() -> Result<()> {
     let live = message_frame(mailbox, b"live");
     sender.write_all(&live)?;
     sender.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(2, 4, 4));
+    assert_eq!(response, wire_header(2, 5, 4));
     let (mut neighbour, _) = raw_client(&relay, 3)?;
     for (client, expected) in [(&mut owner, [first.as_slice(), &second, &live].concat()), (&mut neighbour, other)] {
         client.shutdown(Shutdown::Write)?;
@@ -241,11 +256,11 @@ fn client_rejects_a_misdirected_frame() -> Result<()> {
     let relay = std::thread::spawn(move || -> std::io::Result<()> {
         let (mut socket, _) = listener.accept()?;
         socket.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        socket.write_all(&wire_header(34, 4, 8))?;
+        socket.write_all(&wire_header(34, 5, 8))?;
         socket.write_all(&[42; 32])?;
         let mut proof = [0; 102];
         socket.read_exact(&mut proof)?;
-        socket.write_all(&wire_header(2, 4, 1))?;
+        socket.write_all(&wire_header(2, 5, 1))?;
         socket.write_all(&message_frame(login::address(2), b"wrong mailbox"))
     });
     let mut client = RelayConnection::connect(port, &profile)?;
@@ -288,7 +303,7 @@ fn wire_header(length: u32, version: u8, kind: u8) -> [u8; 6] {
 /// * `mailbox` - Public key of the intended recipient
 /// * `bytes` - Test payload
 fn message_frame(mailbox: [u8; 32], bytes: &[u8]) -> Vec<u8> {
-    let mut frame = wire_header(34 + bytes.len() as u32, 4, 3).to_vec();
+    let mut frame = wire_header(34 + bytes.len() as u32, 5, 3).to_vec();
     frame.extend(mailbox);
     frame.extend_from_slice(bytes);
     frame

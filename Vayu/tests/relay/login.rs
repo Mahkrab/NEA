@@ -26,7 +26,7 @@ pub(super) fn pending_client(relay: &LocalRelay) -> Result<(TcpStream, [u8; 32])
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut header = [0; 6];
     socket.read_exact(&mut header)?;
-    assert_eq!(header, wire_header(34, 4, 8));
+    assert_eq!(header, wire_header(34, 5, 8));
     let mut challenge = [0; 32];
     socket.read_exact(&mut challenge)?;
     Ok((socket, challenge))
@@ -38,11 +38,11 @@ pub(super) fn pending_client(relay: &LocalRelay) -> Result<(TcpStream, [u8; 32])
 ///
 /// * `seed` - Repeated byte identifying a test mailbox
 /// * `challenge` - Bytes issued for the connection being tested
-fn proof(seed: u8, challenge: &[u8; 32]) -> Vec<u8> {
+pub(super) fn proof(seed: u8, challenge: &[u8; 32]) -> Vec<u8> {
     let key = SigningKey::from_bytes(&[seed; 32]);
     let address = key.verifying_key().to_bytes();
     let message = [b"Vayu mailbox login v1\0".as_slice(), &address, challenge].concat();
-    let mut frame = wire_header(98, 4, 9).to_vec();
+    let mut frame = wire_header(98, 5, 9).to_vec();
     frame.extend(address);
     frame.extend(key.sign(&message).to_bytes());
     frame
@@ -72,7 +72,7 @@ pub(super) fn raw_client(relay: &LocalRelay, seed: u8) -> Result<(TcpStream, [u8
     socket.write_all(&proof(seed, &challenge))?;
     let mut registration = [0; 6];
     socket.read_exact(&mut registration)?;
-    assert_eq!(registration, wire_header(2, 4, 1));
+    assert_eq!(registration, wire_header(2, 5, 1));
     Ok((socket, address(seed)))
 }
 
@@ -88,7 +88,7 @@ pub(super) fn raw_client(relay: &LocalRelay, seed: u8) -> Result<(TcpStream, [u8
 fn rejected(mut socket: TcpStream) -> Result<()> {
     let mut response = [0; 6];
     socket.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(2, 4, 10));
+    assert_eq!(response, wire_header(2, 5, 10));
     assert_eq!(socket.read(&mut [0])?, 0);
     Ok(())
 }
@@ -128,7 +128,7 @@ fn rejects_false_claims() -> Result<()> {
     impostor.write_all(&forged)?;
     rejected(impostor)?;
 
-    for header in [wire_header(97, 4, 9), wire_header(99, 4, 9), wire_header(98, 3, 9)] {
+    for header in [wire_header(97, 5, 9), wire_header(99, 5, 9), wire_header(98, 4, 9)] {
         let (mut malformed, _) = pending_client(&relay)?;
         malformed.write_all(&header)?;
         rejected(malformed)?;
@@ -146,7 +146,7 @@ fn pending_client_cannot_send_or_receive() -> Result<()> {
     owner.write_all(&message_frame(address(2), &[42]))?;
     let mut response = [0; 6];
     owner.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(2, 4, 12));
+    assert_eq!(response, wire_header(2, 5, 12));
 
     pending.write_all(&message_frame(mailbox, &[42]))?;
     rejected(pending)?;
@@ -176,7 +176,7 @@ fn client_requires_a_challenge() -> Result<()> {
     let port = listener.local_addr()?.port();
     let relay = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket.write_all(&wire_header(2, 4, 1)).unwrap();
+        socket.write_all(&wire_header(2, 5, 1)).unwrap();
     });
     assert!(matches!(RelayConnection::connect(port, &profile), Err(Error::InvalidRelayFrame)));
     relay.join().unwrap();

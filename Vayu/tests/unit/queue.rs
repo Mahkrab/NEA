@@ -98,8 +98,8 @@ fn relay_limits_apply_across_mailboxes() {
         let mut queue = Queue::default();
         for group in 0..limit.div_ceil(MAILBOX_LIMIT) {
             let address = mailbox(group as u8);
-            for _ in 0..MAILBOX_LIMIT.min(limit - group * MAILBOX_LIMIT) {
-                assert!(queue.try_push(address, vec![42; size], now));
+            for index in 0..MAILBOX_LIMIT.min(limit - group * MAILBOX_LIMIT) {
+                assert!(queue.try_push(address, vec![index as u8; size], now));
             }
         }
         assert!(!queue.try_push(mailbox(255), vec![1], now));
@@ -131,4 +131,39 @@ fn collection_preserves_the_original_deadline() {
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].bytes, [2]);
     assert_eq!(queue.payload_bytes, 1);
+}
+
+/// ### Match both the mailbox and message and release the right amount of space
+#[test]
+fn receipts_remove_only_the_confirmed_copy() {
+    let mut queue = Queue::default();
+    let now = Instant::now();
+    let bell = mailbox(1);
+    let watson = mailbox(2);
+    let id = MessageId::from_ciphertext(&[1, 2]);
+    assert!(queue.try_push(bell, vec![1, 2], now));
+    assert!(queue.try_push(watson, vec![1, 2], now));
+    assert!(queue.try_push(watson, vec![3], now));
+    queue.acknowledge(watson, id, now);
+    queue.acknowledge(watson, id, now);
+    assert_eq!(queue.payload_bytes, 3);
+    assert_eq!(queue.messages.len(), 2);
+    assert_eq!(queue.waiting(bell, now)[0].bytes, [1, 2]);
+    assert_eq!(queue.waiting(watson, now)[0].bytes, [3]);
+}
+
+/// ### Give a repeated submission the same identity and original expiry
+#[test]
+fn repeating_ciphertext_does_not_renew_retention() {
+    let mut queue = Queue::default();
+    let now = Instant::now();
+    let owner = mailbox(1);
+    let deadline = now + RETENTION;
+    assert!(queue.try_push(owner, vec![42], now));
+    assert!(queue.try_push(owner, vec![42], deadline - Duration::from_secs(1)));
+    assert_eq!(queue.payload_bytes, 1);
+    assert_eq!(queue.messages.len(), 1);
+    assert!(queue.waiting(owner, deadline).is_empty());
+    queue.acknowledge(owner, MessageId::from_ciphertext(&[42]), deadline);
+    assert_eq!(queue.payload_bytes, 0);
 }

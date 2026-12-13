@@ -12,7 +12,7 @@ use std::{
 use vayu::{
     Error, Result,
     profile::MailboxAddress,
-    relay::{PayloadKind, RelayConnection, RelayEvent, RelaySender},
+    relay::{Receipt, PayloadKind, RelayConnection, RelayEvent, RelaySender},
 };
 
 /// ### Maximum wait for a relay submission response
@@ -110,6 +110,19 @@ impl Link {
                 Err(Error::RelayIo(kind.into()))
             }
         }
+    }
+
+    /// ### Confirm a processed message without waiting for a submission response
+    ///
+    /// #### Arguments
+    ///
+    /// * `receipt` - Confirmation created after updating the receiving profile
+    ///
+    /// #### Errors
+    ///
+    /// * Signing or socket errors leave the receipt unconfirmed
+    pub(super) fn acknowledge(&mut self, receipt: Receipt<'_>) -> Result<()> {
+        self.sender.acknowledge(receipt)
     }
 
     /// ### Report a failed submission or uncertain relay response

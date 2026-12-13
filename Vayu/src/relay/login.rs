@@ -18,6 +18,12 @@ use super::{
     frame::{self, Kind},
 };
 
+/// ### Bind subsequent receipts to the owner and challenge of this socket
+pub(super) struct Session {
+    pub mailbox: MailboxAddress,
+    pub challenge: [u8; 32],
+}
+
 /// ### Answer the relay's challenge and wait for registration
 ///
 /// #### Arguments
@@ -30,7 +36,7 @@ use super::{
 /// * [`Error::RelayAuthenticationFailed`] or [`Error::MailboxInUse`] if the relay refuses registration
 /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if signing fails
 /// * [`Error::RelayIo`], [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] for a failed exchange
-pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<()> {
+pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<Session> {
     let mut reader = LoginReader { socket, deadline: Instant::now() + IO_TIMEOUT };
     let request = frame::read(&mut reader)?;
     if !matches!(request.kind, Kind::Challenge) {
@@ -43,7 +49,7 @@ pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<()> {
 
     let response = frame::read(&mut reader)?;
     match response.kind {
-        Kind::Registered => Ok(()),
+        Kind::Registered => Ok(Session { mailbox: profile.mailbox_address(), challenge: *challenge }),
         Kind::Rejected => Err(Error::RelayAuthenticationFailed),
         Kind::InUse => Err(Error::MailboxInUse),
         _ => Err(Error::InvalidRelayFrame),
@@ -63,7 +69,7 @@ pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<()> {
 /// * [`Error::OpenMls`] if the random provider fails
 /// * [`Error::RelayAuthenticationFailed`] if the proof is wrong or late
 /// * [`Error::RelayIo`], [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] for a failed exchange
-pub(super) fn authenticate(socket: &TcpStream) -> Result<MailboxAddress> {
+pub(super) fn authenticate(socket: &TcpStream) -> Result<Session> {
     let challenge = RustCrypto::default()
         .random_array()
         .map_err(|error| Error::openmls("generate a mailbox challenge", error))?;
@@ -73,7 +79,8 @@ pub(super) fn authenticate(socket: &TcpStream) -> Result<MailboxAddress> {
     if !matches!(proof.kind, Kind::Proof) || Instant::now() >= deadline {
         return Err(Error::RelayAuthenticationFailed);
     }
-    MailboxAddress::verify_login(&proof.bytes, &challenge)
+    let mailbox = MailboxAddress::verify_login(&proof.bytes, &challenge)?;
+    Ok(Session { mailbox, challenge })
 }
 
 /// ### Limit the whole login even if a peer sends one byte at a time

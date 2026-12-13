@@ -25,7 +25,7 @@ flowchart LR
     queue -->|"Collect on reconnect"| decrypt
 ```
 
-Envelopes will carry ciphertext, routing details, delivery identifiers and expiry. The clients will authenticate the fields they rely on, subject to the envelope design described below. Private keys and readable messages will stay on clients.
+The relay sees the destination and the encrypted bytes. It works out the [message identifier](/docs/project/design/README.md#confirming-receipt) from those bytes and keeps track of expiry itself. Private keys and readable messages stay on the clients.
 
 Clients create their keys locally. I save each verified contact's [mailbox address](/docs/project/design/README.md#mailbox-addresses) alongside their local name. The relay uses that address to find the contact’s current connection.
 
@@ -83,7 +83,7 @@ I give the client five seconds to answer. The client does this automatically onc
 
 I keep the challenges and live connections in memory. I allow one connection per mailbox so opening a second copy of a profile can't interrupt the first session. Disconnecting frees the mailbox. Restarting the relay clears the whole list.
 
-This check assumes I started the intended local relay. It proves control of a mailbox to that relay. The client still has no way to verify the relay's identity. I use the authenticated address to decide which messages to return. I plan to use the same check for acknowledgements as part of [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
+This check assumes I started the intended local relay. It proves control of a mailbox to that relay. The client still has no way to verify the relay's identity. I use the authenticated address both to select waiting messages and to check who can confirm them for [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
 
 ## Client storage
 
@@ -153,14 +153,14 @@ I take the mailbox address from the signed package. If I paste an older `vayu1:`
 
 Each `/share` produces a fresh single-use package with the same mailbox address. The private package material stays in the protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
-I use version 4 of the local relay protocol so the client understands the replies for a queued message and a full queue. Both ends check the version during login. The invitation format stays the same.
+I use version 5 of the local relay protocol so both ends understand signed receipts. Both ends check the version during login. The invitation format stays the same.
 
 | Field | Size | Purpose |
 | --- | --- | --- |
 | Length | 4 bytes | Number of bytes that follow, in big-endian order |
 | Version and type | 1 byte each | Identify the protocol and how to read the frame |
 | Destination | 32 bytes | Only present on a Welcome or an encrypted message |
-| Payload | Depends on the type | Login data, an MLS payload up to 64 KiB or an empty status response |
+| Payload | Depends on the type | Login data, an MLS payload up to 64 KiB, a 96-byte receipt or an empty status response |
 
 The relay checks the length and header before allocating space for the payload. The address is visible to the relay and sits outside the data authenticated by MLS.
 
@@ -206,6 +206,7 @@ The receiving client checks the destination matches its own mailbox and the mess
 | Malformed frame, wrong conversation or modified ciphertext | Reject the input and show no message text. Do not report recipient acceptance. |
 | Recipient offline | Queue the message if there is space. For a Welcome, report that the recipient is unavailable and roll back the new group so I can retry. |
 | Queue full | Refuse the new message, keep the earlier ones and leave the sender connected. |
+| Invalid receipt signature | Close that connection and leave the waiting messages in place. |
 | Relay connection lost | Report an unconfirmed result. A lost response leaves me unsure whether the relay forwarded or queued the message. |
 | Failure while storing changed MLS state | Stop the operation and report the error. Do not continue using state that may be inconsistent. |
 
@@ -223,7 +224,7 @@ The protected profile needs the identity signing key, verified contact keys, pri
 
 ## Offline delivery
 
-If Watson closes Vayu after starting a chat, Bell can still send him a message. I keep the encrypted bytes, Watson's mailbox address and the time the relay accepted them. The relay uses the frame type to decide what to queue. Only Watson's client can check whether the contents belong to their chat.
+If Watson closes Vayu after starting a chat, Bell can still send him a message. I keep the encrypted bytes, their identifier, Watson's mailbox address and the time the relay accepted them. The relay uses the frame type to decide what to queue. Only Watson's client can check whether the contents belong to their chat.
 
 I chose **14 days** so Watson can be away for up to two weeks. I use the relay's own clock to measure elapsed time. As every message has the same lifetime, the oldest one expires first. The relay checks for expired messages before adding or collecting them and once a second while idle.
 
@@ -235,25 +236,31 @@ Watson already has to prove which mailbox he owns when he logs in. I use that ad
 
 I want a message Bell sends just as Watson reconnects to arrive after the ones he sent earlier. The relay registers Watson and selects his messages together. It then sends the login confirmation followed by the waiting messages, oldest first. Only Watson's connection has to wait for those writes. I check the time again before sending each message in case it expired while the relay was busy sending the previous one.
 
-Watson's client checks each message with OpenMLS in the same way as a live message. If the connection breaks halfway through, the relay still has the originals. At the moment that also means it will send them again on the next login, even if Watson has already received them.
+Watson's client checks each message with OpenMLS in the same way as a live message. If Watson disconnects halfway through, the relay still has the messages he hasn't confirmed.
 
-### Proposed receipts and retries
+### Confirming receipt
 
-I plan to give each message an identifier so Watson's client can confirm exactly which message it accepted. The relay can then remove that copy. If the confirmation goes missing, I want Watson to be able to confirm the same message again without seeing the text twice.
+If Bell sends “Hello” twice, I want Watson to receive both messages. I use the SHA-256 hash of the **encrypted bytes** as the identifier. Encrypting the same text again gives different bytes. Sending the original bytes again gives the same identifier, so the relay can keep one waiting copy for that mailbox without restarting the 14 days.
+
+Once Watson's client has checked the message and saved the updated conversation, it signs the identifier with his mailbox key. I include the mailbox address, the challenge from this login and a fixed label for receipts in what he signs. That way I can check which connection the receipt belongs to and keep it separate from a login proof.
+
+The receipt contains the 32-byte identifier and a 64-byte Ed25519 signature. The relay takes the address from the login and checks the signature before removing the matching copy. A second receipt for the same message has nothing left to remove.
 
 ```mermaid
 sequenceDiagram
     participant A as Sender
     participant R as Relay
     participant B as Recipient
-    A->>A: Assign a message identifier and encrypt once
+    A->>A: Encrypt the message
     A->>R: Submit encrypted envelope
+    R->>R: Hash the ciphertext and queue it for B
     R-->>A: Confirm queue acceptance
-    Note over R,B: Recipient is offline#59; relay retains ciphertext until expiry
+    Note over R,B: Keep until receipt or expiry
     B->>R: Reconnect and prove mailbox ownership
     R-->>B: Return queued envelope
-    B->>B: Verify, decrypt and accept#59; suppress duplicates
-    B->>R: Authenticate acknowledgement
-    R->>R: Remove queued copy
-    Note over A,B: A relay receipt alone does not prove recipient acceptance
+    B->>B: Verify, decrypt and save the updated conversation
+    B->>R: Sign and return the message identifier
+    R->>R: Check the signature and remove the matching copy
 ```
+
+I still rely on Watson's client to sign only after processing the message. The signature proves control of the mailbox key. It can't tell me whether Watson read the text. For now the receipt stops at the relay. I still need to tell Bell when Watson's client has confirmed receipt and handle a lost receipt without displaying the message twice.

@@ -159,7 +159,7 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
         let peer = Arc::clone(&peer);
         thread::Builder::new().spawn(move || {
             match register(&peer, route, &routes) {
-                Ok(()) => serve(&peer, &routes),
+                Ok(session) => serve(&peer, &routes, &session),
                 Err(Error::MailboxInUse) => {
                     let _ = peer.write(Kind::InUse, &[]);
                 }
@@ -191,8 +191,9 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
 /// * [`Error::MailboxInUse`] if the same mailbox is already live
 /// * [`Error::RelayAuthenticationFailed`] if login fails or shutdown removed the socket
 /// * Login or socket errors if the proof exchange, registration or collection fails
-fn register(peer: &Peer, route: Route, routes: &Routes) -> Result<()> {
-    let mailbox = login::authenticate(&peer.socket)?;
+fn register(peer: &Peer, route: Route, routes: &Routes) -> Result<login::Session> {
+    let session = login::authenticate(&peer.socket)?;
+    let mailbox = session.mailbox;
     peer.socket.set_read_timeout(None).map_err(Error::RelayIo)?;
 
     // A sender can find this route as soon as we release the registry. Reserve
@@ -215,7 +216,7 @@ fn register(peer: &Peer, route: Route, routes: &Routes) -> Result<()> {
             peer.write_locked(Kind::Payload(PayloadKind::Message, mailbox), bytes)?;
         }
     }
-    Ok(())
+    Ok(session)
 }
 
 /// ### Remove a route before closing its socket
@@ -238,16 +239,26 @@ fn remove_peer(routes: &Routes, route: Route, peer: &Peer) {
     let _ = peer.socket.shutdown(Shutdown::Both);
 }
 
-/// ### Read and respond to one peer's submissions until the connection closes
+/// ### Handle submissions and one-way receipts on an authenticated connection
 ///
 /// #### Arguments
 ///
 /// * `peer` - Connection being served
-/// * `routes` - Shared map used to find recipients
-fn serve(peer: &Peer, routes: &Routes) {
+/// * `routes` - Shared mailbox routes and queue
+/// * `session` - Authenticated owner and challenge for this socket
+fn serve(peer: &Peer, routes: &Routes, session: &login::Session) {
     loop {
         let response = match frame::read(&peer.socket) {
             Ok(frame::Frame { kind: Kind::Payload(kind, mailbox), bytes }) => forward(mailbox, kind, bytes, routes),
+            Ok(frame::Frame { kind: Kind::Receipt, bytes }) => {
+                if let Some(id) = session.verify_receipt(&bytes) {
+                    let mut registry = routes.lock().unwrap();
+                    registry.queue.acknowledge(session.mailbox, id, Instant::now());
+                    // A reply here could be mistaken for the next submission's status.
+                    continue;
+                }
+                Kind::Invalid
+            }
             Ok(_) | Err(Error::InvalidRelayFrame) => Kind::Invalid,
             Err(Error::RelayFrameTooLarge) => Kind::TooLarge,
             Err(_) => break,

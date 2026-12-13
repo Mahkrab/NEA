@@ -3,12 +3,12 @@
 use std::io::{ErrorKind, Read, Write};
 
 use crate::{Error, Result, profile::MailboxAddress};
-use super::PayloadKind;
+use super::{PayloadKind, receipt::RECEIPT_BYTES};
 
 /// ### Maximum payload size in bytes for either MLS frame type
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// ### Supported wire protocol version
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 /// ### Version and kind shared by every frame
 const HEADER_BYTES: usize = 2;
 /// ### Destination key carried only by MLS frames
@@ -41,13 +41,15 @@ pub(super) enum Kind {
     Queued,
     /// The relay refused the message because a queue limit was reached.
     QueueFull,
+    /// Recipient's message identifier and signature. No destination is supplied.
+    Receipt,
 }
 
 /// ### Decoded frame
 pub(super) struct Frame {
     /// Frame purpose, including transport control messages.
     pub kind: Kind,
-    /// Encoded MLS payload or login data, empty for status responses.
+    /// Encoded MLS payload, login data or receipt, empty for status responses.
     pub bytes: Vec<u8>,
 }
 
@@ -98,6 +100,7 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
         11 => Kind::InUse,
         12 => Kind::Queued,
         13 => Kind::QueueFull,
+        14 => Kind::Receipt,
         _ => return Err(Error::InvalidRelayFrame),
     };
     validate(kind, payload_length)?;
@@ -137,6 +140,7 @@ pub(super) fn write(mut writer: impl Write, kind: Kind, bytes: &[u8]) -> Result<
         Kind::InUse => 11,
         Kind::Queued => 12,
         Kind::QueueFull => 13,
+        Kind::Receipt => 14,
     };
     let header = if let Kind::Payload(_, mailbox) = kind {
         prefix[6..].copy_from_slice(mailbox.as_bytes());
@@ -169,6 +173,7 @@ fn validate(kind: Kind, payload_length: usize) -> Result<()> {
         Kind::Payload(..) => payload_length != 0,
         Kind::Challenge => payload_length == 32,
         Kind::Proof => payload_length == 32 + 64,
+        Kind::Receipt => payload_length == RECEIPT_BYTES,
         _ => payload_length == 0,
     };
     if !valid {

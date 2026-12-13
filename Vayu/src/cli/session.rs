@@ -37,7 +37,8 @@ Compare fingerprints in person or through an already trusted channel.
 Type a message on its own line. Use /send TEXT for text beginning with a slash.
 Unlocking your profile resumes your saved chat when the contact has a verified mailbox.
 Both clients must be online to start a chat. The relay can queue messages in memory
-for up to 14 days. Reconnecting collects them automatically. Stopping the relay clears the queue.";
+for up to 14 days. Reconnecting collects them automatically. Stopping the relay clears the queue.
+Your client sends a receipt to the relay after it accepts a message.";
 
 /// ### Maximum UTF-8 message length in bytes
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
@@ -341,8 +342,12 @@ impl Session {
             }
             PayloadKind::Message => {
                 let name = self.profile.conversation_contact()?.ok_or(Error::NoActiveConversation)?;
-                let text = self.profile.receive(bytes)?;
+                let (text, receipt) = self.profile.receive_with_receipt(bytes)?;
                 println!("{}: {}", display(&name), display(&text));
+                // A failed receipt cannot undo the profile commit or reject the text.
+                if let Err(error) = self.link.acknowledge(receipt) {
+                    println!("Could not send the receipt. {error}");
+                }
             }
         }
         Ok(())

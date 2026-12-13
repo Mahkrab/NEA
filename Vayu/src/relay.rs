@@ -11,6 +11,7 @@ mod tests;
 mod frame;
 mod login;
 mod queue;
+mod receipt;
 mod server;
 
 use std::{
@@ -24,6 +25,7 @@ use crate::{
 };
 use frame::Kind;
 
+pub use receipt::Receipt;
 pub use queue::MAILBOX_LIMIT;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
@@ -59,7 +61,7 @@ pub enum RelayEvent {
 /// ### Client-side TCP connection and its authenticated mailbox
 pub struct RelayConnection {
     stream: TcpStream,
-    mailbox: MailboxAddress,
+    session: login::Session,
 }
 
 /// ### Connect to the relay and exchange framed payloads
@@ -85,14 +87,14 @@ impl RelayConnection {
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let stream = TcpStream::connect_timeout(&address.into(), IO_TIMEOUT).map_err(Error::RelayIo)?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
-        login::register(&stream, profile)?;
+        let session = login::register(&stream, profile)?;
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
-        Ok(Self { stream, mailbox: profile.mailbox_address() })
+        Ok(Self { stream, session })
     }
 
     /// ### Return the public mailbox authenticated on this connection
     pub fn mailbox_address(&self) -> MailboxAddress {
-        self.mailbox
+        self.session.mailbox
     }
 
     /// ### Split an interactive connection into a sender and a blocking event reader
@@ -101,7 +103,8 @@ impl RelayConnection {
     /// socket and wakes the reader. Returns [`Error::RelayIo`] if configuration fails.
     pub fn into_live(self) -> Result<(RelaySender, RelayReader)> {
         self.stream.set_read_timeout(None).map_err(Error::RelayIo)?;
-        let reader = RelayReader { stream: self.stream.try_clone().map_err(Error::RelayIo)?, mailbox: self.mailbox };
+        let reader =
+            RelayReader { stream: self.stream.try_clone().map_err(Error::RelayIo)?, mailbox: self.session.mailbox };
         Ok((RelaySender(self), reader))
     }
 
@@ -122,7 +125,21 @@ impl RelayConnection {
     /// * [`Error::RelayFrameTooLarge`] if the payload exceeds [`MAX_PAYLOAD_BYTES`]
     /// * [`Error::RelayIo`] if writing fails. Acceptance is then unconfirmed.
     pub fn submit(&mut self, destination: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
-        let result = frame::write(&self.stream, Kind::Payload(kind, destination), bytes);
+        self.write(Kind::Payload(kind, destination), bytes)
+    }
+
+    /// ### Stop using a socket after a potentially partial write
+    ///
+    /// #### Arguments
+    ///
+    /// * `kind` - Submission or receipt
+    /// * `bytes` - Encoded frame body
+    ///
+    /// #### Errors
+    ///
+    /// * Frame validation errors or [`Error::RelayIo`] if writing fails
+    fn write(&self, kind: Kind, bytes: &[u8]) -> Result<()> {
+        let result = frame::write(&self.stream, kind, bytes);
         if matches!(result, Err(Error::RelayIo(_))) {
             let _ = self.stream.shutdown(Shutdown::Both);
         }
@@ -145,7 +162,7 @@ impl RelayConnection {
     /// Only a full queue or unavailable recipient leaves the connection usable after an error. If a
     /// response was lost, acceptance of the submission is unconfirmed.
     pub fn next_event(&mut self) -> Result<RelayEvent> {
-        next_event(&self.stream, self.mailbox)
+        next_event(&self.stream, self.session.mailbox)
     }
 }
 

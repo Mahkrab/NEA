@@ -137,6 +137,7 @@ fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<
     let root = tempfile::tempdir()?;
     let watson_path = root.path().join("watson");
     let (_relay, port) = relay();
+    let mut damaged = Vec::new();
     {
         let mut bell = Profile::create(&root.path().join("bell"), PASSPHRASE)?;
         let mut watson = Profile::create(&watson_path, PASSPHRASE)?;
@@ -152,6 +153,7 @@ fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<
             let mut bytes = bell.encrypt_for("Watson", &format!("Offline message [{index}]"))?;
             if index == 0 {
                 *bytes.last_mut().unwrap() ^= 1;
+                damaged.clone_from(&bytes);
             }
             sender.submit(invitation.mailbox_address(), PayloadKind::Message, &bytes)?;
             assert_eq!(sender.next_event()?, RelayEvent::Queued);
@@ -166,5 +168,19 @@ fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<
     let received: Vec<_> = output.lines().filter(|line| line.starts_with("Bell: ")).collect();
     let expected: Vec<_> = (1..MAILBOX_LIMIT).map(|i| format!("Bell: Offline message [{i}]")).collect();
     assert_eq!(received, expected);
+
+    // The next submission's status establishes that the relay processed all
+    // preceding receipts. None of those receipts should produce a status.
+    watson.line("Back online");
+    watson.until("Relay queued the message in memory.");
+    watson.line("/quit");
+    watson.exit(true);
+
+    let profile = Profile::open(&watson_path, PASSPHRASE)?;
+    let mut owner = RelayConnection::connect(port.parse().unwrap(), &profile)?;
+    let bell = profile.contact_mailbox("Bell")?.unwrap();
+    owner.submit(bell, PayloadKind::Message, &[42])?;
+    assert_eq!(owner.next_event()?, RelayEvent::Delivery { kind: PayloadKind::Message, bytes: damaged });
+    assert_eq!(owner.next_event()?, RelayEvent::Queued);
     Ok(())
 }

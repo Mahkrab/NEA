@@ -47,3 +47,26 @@ I [filled Watson's mailbox](/Vayu/tests/terminal/resume.rs) and closed Bell's cl
 I also [tried the wrong key and an old login proof](/Vayu/tests/unit/relay.rs) while a message was waiting. Neither worked. Watson could still collect it, decrypt it and read it before Bell's next live message. In the [expiry test](/Vayu/tests/unit/queue.rs) a message selected just before its 14 days were up was no longer available to send at the deadline.
 
 When I [connected twice](/Vayu/tests/relay.rs), the relay sent the queued messages both times. It still has no way of knowing which ones Watson's client accepted. Next I'll add message identifiers and receipts.
+
+## Phase 3: confirming receipt
+
+Watson could collect a message, close Vayu and have the relay send it straight back to him the next time he logged in. I needed to know which messages his client had managed to process.
+
+I added a [signed receipt](/Vayu/src/relay/receipt.rs). I used the hash of the encrypted message as its [identifier](/docs/project/design/README.md#confirming-receipt), so Watson and the relay can work it out independently. I could then remove one message at a time.
+
+I already had a function that checks the message and saves the new conversation state. I used it before creating the receipt so a failed database write leaves the message waiting.
+
+```rust
+let text = self.receive(ciphertext)?;
+Ok((text, Receipt { profile: self, id: MessageId::from_ciphertext(ciphertext) }))
+```
+
+### What I checked
+
+I went back to the [test with 64 messages](/Vayu/tests/terminal/resume.rs). This time I reconnected Watson once more after he'd received the 63 valid messages. The only one the relay sent back was the one I'd damaged.
+
+I also [blocked a database commit](/Vayu/tests/unit/profile.rs). The client returned an error and I could still process the message once I'd released the lock.
+
+In the [relay tests](/Vayu/tests/relay/receipts.rs) I tried confirming a message from another mailbox, changing the identifier and reusing a receipt from an earlier login. Both messages stayed in the queue. When I sent a valid receipt for the first message twice, the second message was still waiting.
+
+Bell still only sees whether the relay accepted his message. Next I'll work on getting the confirmation back to him and handling a lost receipt.
