@@ -23,6 +23,12 @@ pub enum Error {
     UnsupportedProfile,
     /// OpenMLS could not find or read the profile's private signing key.
     SigningKeyUnavailable,
+    /// The saved mailbox key pair is missing or inconsistent.
+    MailboxKeyUnavailable,
+    /// The signed key package has no usable mailbox address.
+    InvalidMailboxAddress,
+    /// A verified signing key has advertised a different mailbox.
+    MailboxChanged,
     /// The profile records a conversation whose MLS state is incomplete.
     IncompleteConversation,
     /// A contact name was empty or consisted only of whitespace.
@@ -55,11 +61,15 @@ pub enum Error {
     InvalidMessageText(Utf8Error),
     /// A relay socket or worker operation failed.
     RelayIo(io::Error),
+    /// The relay rejected the mailbox proof.
+    RelayAuthenticationFailed,
+    /// Another connection has already proved ownership of this mailbox.
+    MailboxInUse,
     /// The relay frame was truncated, malformed or used an unsupported version or kind.
     InvalidRelayFrame,
     /// The declared or outgoing payload exceeds the relay limit.
     RelayFrameTooLarge,
-    /// The recipient route is absent or its socket could not be written to.
+    /// The mailbox owner is offline or the relay could not write to their socket.
     RelayRecipientDisconnected,
     /// The filesystem operation failed.
     Io(io::Error),
@@ -98,6 +108,9 @@ impl fmt::Display for Error {
             Self::ProfileUnlock(_) => "Could not unlock the profile. Check its passphrase and file",
             Self::UnsupportedProfile => "The file does not contain a supported Vayu profile",
             Self::SigningKeyUnavailable => "The profile signing key is missing or unreadable",
+            Self::MailboxKeyUnavailable => "The profile mailbox key is missing or unreadable",
+            Self::InvalidMailboxAddress => "Invalid or missing mailbox address. Ask for a fresh invitation",
+            Self::MailboxChanged => "The mailbox for this verified key has changed. The saved address was kept",
             Self::IncompleteConversation => "The profile conversation is incomplete",
             Self::ContactNameRequired => "A contact needs a local name",
             Self::InvalidContactKey => "Expected a 32-byte Ed25519 public key",
@@ -114,6 +127,8 @@ impl fmt::Display for Error {
             Self::ExpectedApplicationMessage => "Expected an encrypted application message",
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
             Self::RelayIo(_) => "A relay connection operation failed",
+            Self::RelayAuthenticationFailed => "The relay rejected the mailbox login",
+            Self::MailboxInUse => "This mailbox is already connected. Close the other session and try again",
             Self::InvalidRelayFrame => "Invalid relay frame",
             Self::RelayFrameTooLarge => "Relay frame exceeds the size limit",
             Self::RelayRecipientDisconnected => "The recipient is unavailable on the relay",

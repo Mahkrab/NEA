@@ -12,14 +12,31 @@ use std::{
     time::Duration,
 };
 
-use crate::{Error, Result};
+use crate::{Error, Result, profile::MailboxAddress};
 use super::{
-    IO_TIMEOUT, Route,
+    IO_TIMEOUT, login, PayloadKind,
     frame::{self, Kind},
 };
 
-/// ### Connected peers indexed by their relay-assigned route
-type Routes = Mutex<HashMap<Route, Arc<Peer>>>;
+/// ### Private socket identifier that never appears in a client's frames
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Route(u64);
+
+/// ### Keep both indexes consistent when two sockets claim the same mailbox
+#[derive(Default)]
+struct Registry {
+    connections: HashMap<Route, Connection>,
+    mailboxes: HashMap<MailboxAddress, Route>,
+}
+
+/// ### Track pending sockets for shutdown without making them reachable
+struct Connection {
+    peer: Arc<Peer>,
+    mailbox: Option<MailboxAddress>,
+}
+
+/// ### Share access to the live registry across connection workers
+type Routes = Mutex<Registry>;
 
 /// ### Running relay bound to an IPv4 loopback port
 ///
@@ -80,8 +97,10 @@ impl Drop for LocalRelay {
             listener.thread().unpark();
             let _ = listener.join();
         }
-        for (_, peer) in self.routes.lock().unwrap().drain() {
-            let _ = peer.socket.shutdown(Shutdown::Both);
+        let mut registry = self.routes.lock().unwrap();
+        registry.mailboxes.clear();
+        for (_, connection) in registry.connections.drain() {
+            let _ = connection.peer.socket.shutdown(Shutdown::Both);
         }
     }
 }
@@ -108,7 +127,7 @@ fn accept_connections(listener: &TcpListener, routes: &Arc<Routes>, stopping: &A
     }
 }
 
-/// ### Publish the route, write the registration and start reading submissions
+/// ### Start a login worker so a slow client cannot stall the listener
 ///
 /// #### Arguments
 ///
@@ -118,25 +137,27 @@ fn accept_connections(listener: &TcpListener, routes: &Arc<Routes>, stopping: &A
 ///
 /// #### Errors
 ///
-/// * [`Error::RelayIo`] if configuring the socket, registering or starting the worker fails
+/// * [`Error::RelayIo`] if configuring the socket or starting the worker fails
 fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
     socket.set_nonblocking(false).map_err(Error::RelayIo)?;
     socket.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
     let peer = Arc::new(Peer { socket, writer: Mutex::new(()) });
-    {
-        // Publish before the client gets its ID, with the first write reserved for registration.
-        let _writer = peer.writer.lock().unwrap();
-        routes.lock().unwrap().insert(route, Arc::clone(&peer));
-        if let Err(error) = frame::write(&peer.socket, Kind::Registered, route.0, &[]) {
-            remove_peer(routes, route, &peer);
-            return Err(error);
-        }
-    }
+    let pending = Connection { peer: Arc::clone(&peer), mailbox: None };
+    routes.lock().unwrap().connections.insert(route, pending);
     let worker = {
         let routes = Arc::clone(routes);
         let peer = Arc::clone(&peer);
         thread::Builder::new().spawn(move || {
-            serve(&peer, &routes);
+            match register(&peer, route, &routes) {
+                Ok(()) => serve(&peer, &routes),
+                Err(Error::MailboxInUse) => {
+                    let _ = peer.write(Kind::InUse, &[]);
+                }
+                Err(Error::RelayIo(_)) => {}
+                Err(_) => {
+                    let _ = peer.write(Kind::Rejected, &[]);
+                }
+            }
             remove_peer(&routes, route, &peer);
         })
     };
@@ -147,6 +168,40 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
     Ok(())
 }
 
+/// ### Publish the connection only after checking the proof
+///
+/// #### Arguments
+///
+/// * `peer` - Pending client whose first response must prove ownership
+/// * `route` - Connection identifier reserved by the listener
+/// * `routes` - Pending sockets and live mailbox owners
+///
+/// #### Errors
+///
+/// * [`Error::MailboxInUse`] if the same mailbox is already live
+/// * [`Error::RelayAuthenticationFailed`] if login fails or shutdown removed the socket
+/// * Login and socket errors if issuing the challenge or confirming registration fails
+fn register(peer: &Peer, route: Route, routes: &Routes) -> Result<()> {
+    let mailbox = login::authenticate(&peer.socket)?;
+    peer.socket.set_read_timeout(None).map_err(Error::RelayIo)?;
+
+    // Reserve the first write so a delivery cannot overtake the registration.
+    let _writer = peer.writer.lock().unwrap();
+    {
+        let mut registry = routes.lock().unwrap();
+        if registry.mailboxes.contains_key(&mailbox) {
+            return Err(Error::MailboxInUse);
+        }
+        let connection = registry.connections.get_mut(&route).ok_or(Error::RelayAuthenticationFailed)?;
+        connection.mailbox = Some(mailbox);
+        registry.mailboxes.insert(mailbox, route);
+    }
+    frame::write(&peer.socket, Kind::Registered, &[]).inspect_err(|_| {
+        // A waiting sender must not write after a partial registration.
+        let _ = peer.socket.shutdown(Shutdown::Both);
+    })
+}
+
 /// ### Remove a route before closing its socket
 ///
 /// #### Arguments
@@ -155,7 +210,15 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
 /// * `route` - Route to remove
 /// * `peer` - Peer whose socket will be closed
 fn remove_peer(routes: &Routes, route: Route, peer: &Peer) {
-    routes.lock().unwrap().remove(&route);
+    {
+        let mut registry = routes.lock().unwrap();
+        // A failed second login must never remove the first connection's mailbox.
+        if let Some(connection) = registry.connections.remove(&route)
+            && let Some(mailbox) = connection.mailbox
+        {
+            registry.mailboxes.remove(&mailbox);
+        }
+    }
     let _ = peer.socket.shutdown(Shutdown::Both);
 }
 
@@ -168,30 +231,36 @@ fn remove_peer(routes: &Routes, route: Route, peer: &Peer) {
 fn serve(peer: &Peer, routes: &Routes) {
     loop {
         let response = match frame::read(&peer.socket) {
-            Ok(frame) if matches!(frame.kind, Kind::Welcome | Kind::Message) => forward(&frame, routes),
+            Ok(frame::Frame { kind: Kind::Payload(kind, mailbox), bytes }) => forward(mailbox, kind, &bytes, routes),
             Ok(_) | Err(Error::InvalidRelayFrame) => Kind::Invalid,
             Err(Error::RelayFrameTooLarge) => Kind::TooLarge,
             Err(_) => break,
         };
-        if peer.write(response, 0, &[]).is_err() || matches!(response, Kind::Invalid | Kind::TooLarge) {
+        if peer.write(response, &[]).is_err() || matches!(response, Kind::Invalid | Kind::TooLarge) {
             break;
         }
     }
 }
 
-/// ### Attempt to forward a payload to the currently connected destination
+/// ### Look up the mailbox owner for this submission only
 ///
 /// #### Arguments
 ///
-/// * `frame` - Submission containing the destination and payload
-/// * `routes` - Shared map used to find the destination
-fn forward(frame: &frame::Frame, routes: &Routes) -> Kind {
-    let route = Route(frame.route);
-    // Release the routes lock before a potentially blocking socket write.
-    let recipient = routes.lock().unwrap().get(&route).cloned();
-    let Some(recipient) = recipient else { return Kind::Disconnected };
-    if recipient.write(frame.kind, frame.route, &frame.bytes).is_err() {
-        remove_peer(routes, route, &recipient);
+/// * `mailbox` - Address supplied by the sender
+/// * `kind` - Welcome or application message
+/// * `bytes` - Unmodified MLS payload
+/// * `routes` - Current authenticated connections
+fn forward(mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8], routes: &Routes) -> Kind {
+    // Resolve both indexes under one lock, then release it before writing.
+    let (route, peer) = {
+        let registry = routes.lock().unwrap();
+        let Some(&route) = registry.mailboxes.get(&mailbox) else { return Kind::Disconnected };
+        let Some(connection) = registry.connections.get(&route) else { return Kind::Disconnected };
+        (route, Arc::clone(&connection.peer))
+    };
+    if peer.write(Kind::Payload(kind, mailbox), bytes).is_err() {
+        // Remove only the failed socket. The owner may already have reconnected.
+        remove_peer(routes, route, &peer);
         return Kind::Disconnected;
     }
     Kind::Accepted
@@ -210,16 +279,15 @@ impl Peer {
     /// #### Arguments
     ///
     /// * `kind` - Wire frame kind
-    /// * `route` - Route carried by the frame
     /// * `bytes` - Payload to send
     ///
     /// #### Errors
     ///
     /// * [`Error::RelayFrameTooLarge`] or [`Error::InvalidRelayFrame`] if validation fails
     /// * [`Error::RelayIo`] if the socket write fails
-    fn write(&self, kind: Kind, route: u64, bytes: &[u8]) -> Result<()> {
+    fn write(&self, kind: Kind, bytes: &[u8]) -> Result<()> {
         let _writer = self.writer.lock().unwrap();
-        let result = frame::write(&self.socket, kind, route, bytes);
+        let result = frame::write(&self.socket, kind, bytes);
         if result.is_err() {
             // A partial write leaves the stream out of sync.
             let _ = self.socket.shutdown(Shutdown::Both);

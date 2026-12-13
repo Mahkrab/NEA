@@ -30,6 +30,7 @@ The client creates or opens its default profile and prompts for a hidden passphr
 Use --profile DIRECTORY for a separate identity. Both commands default to port 7000.
 The relay listens on IPv4 loopback and runs until Ctrl-C.
 
+Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Once connected, type /help for commands. Both clients must be connected.
 ";
 
@@ -54,7 +55,10 @@ impl fmt::Display for CliError {
             Self::Terminal => f.write_str("A terminal is required for the hidden passphrase prompt."),
             Self::PassphrasesDiffer => f.write_str("The passphrases do not match."),
             Self::StartRelay(error) => write!(f, "Could not start the local relay. {error}"),
-            Self::ConnectRelay(error) => write!(f, "Could not connect. Check the local relay and port. {error}"),
+            Self::ConnectRelay(error @ vayu::Error::RelayIo(_)) => {
+                write!(f, "Could not connect. Check the local relay and port. {error}")
+            }
+            Self::ConnectRelay(error) => write!(f, "Could not connect. {error}"),
             Self::RelayLost(error) => write!(f, "Relay connection lost. Restart the client to reconnect. {error}"),
             Self::Profile(error) => error.fmt(f),
             Self::Io(error) => write!(f, "Terminal I/O failed ({})", error.kind()),
@@ -125,7 +129,7 @@ pub(super) fn run() -> Result<()> {
         None => Profile::default_directory()?,
     };
     let Some(profile) = open_profile(&directory)? else { return Ok(()) };
-    let connection = RelayConnection::connect(port).map_err(CliError::ConnectRelay)?;
+    let connection = RelayConnection::connect(port, &profile).map_err(CliError::ConnectRelay)?;
     session::run(profile, connection)
 }
 

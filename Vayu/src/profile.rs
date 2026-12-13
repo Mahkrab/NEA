@@ -9,6 +9,7 @@
 mod tests;
 
 mod contacts;
+mod mailbox;
 mod store;
 
 use std::{
@@ -25,6 +26,7 @@ use crate::{Error, Result, client::Client};
 use store::Provider;
 
 pub use contacts::{ContactStatus, fingerprint};
+pub use mailbox::MailboxAddress;
 
 /// ### File name of the encrypted profile database
 const DATABASE_NAME: &str = "profile.db";
@@ -37,6 +39,7 @@ const DATABASE_NAME: &str = "profile.db";
 /// caller.
 pub struct Profile {
     connection: Connection,
+    mailbox: MailboxAddress,
 }
 
 /// ### Manage an unlocked profile and its conversation
@@ -96,6 +99,7 @@ impl Profile {
                 "INSERT INTO profile (singleton, identifier, public_key) VALUES (1, ?1, ?2)",
                 params![client.identifier(), client.contact_key()],
             )?;
+            store::add_mailbox(&tx)?;
             tx.commit()?;
             connection.close().map_err(|(_, error)| error)?;
         }
@@ -110,6 +114,8 @@ impl Profile {
 
     /// ### Unlock an existing profile
     ///
+    /// Older profiles gain a mailbox in the same transaction that checks their identity.
+    ///
     /// #### Arguments
     ///
     /// * `directory` - Directory containing the profile database
@@ -123,16 +129,26 @@ impl Profile {
     /// * [`Error::ProfileKeySetupFailed`] if SQLCipher cannot apply the passphrase
     /// * [`Error::ProfileUnlock`] if the passphrase is wrong or the database cannot be read
     /// * [`Error::UnsupportedProfile`] if the schema version is unsupported
+    /// * [`Error::MailboxKeyUnavailable`] if a saved mailbox key is missing or inconsistent
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if required
     ///   MLS records are missing or the signing key is unreadable
     /// * [`Error::Database`] or [`Error::OpenMls`] if a database or MLS operation fails
     pub fn open(directory: &Path, passphrase: &str) -> Result<Self> {
         let mut connection = store::connect(&directory.join(DATABASE_NAME), passphrase)?;
-        store::check_version(&connection)?;
         let tx = connection.transaction()?;
+        let needs_mailbox = store::needs_mailbox_upgrade(&tx)?;
         load_client(&tx)?;
+        if needs_mailbox {
+            store::add_mailbox(&tx)?;
+        }
+        let mailbox = mailbox::load(&tx)?;
         tx.commit()?;
-        Ok(Self { connection })
+        Ok(Self { connection, mailbox })
+    }
+
+    /// ### Return this profile's stable public mailbox address
+    pub fn mailbox_address(&self) -> MailboxAddress {
+        self.mailbox
     }
 
     /// ### Read the public signing key
@@ -166,7 +182,8 @@ impl Profile {
     /// * [`Error::Database`] or [`Error::OpenMls`] if loading state, creating the package
     ///   or committing the transaction fails
     pub fn key_package(&mut self) -> Result<Vec<u8>> {
-        self.update(|db| load_client(db)?.key_package())
+        let builder = self.mailbox.package_builder()?;
+        self.update(|db| load_client(db)?.build_key_package(builder))
     }
 
     /// ### Invite a verified contact to a conversation
@@ -183,6 +200,7 @@ impl Profile {
     ///
     /// * [`Error::ContactUnverified`] or [`Error::ContactKeyChanged`] if the contact is untrusted
     /// * [`Error::UnsupportedKeyPackageCipherSuite`] if the package uses another cipher suite
+    /// * [`Error::InvalidMailboxAddress`] or [`Error::MailboxChanged`] for a missing, invalid or conflicting mailbox
     /// * [`Error::ConversationAlreadyExists`] if the client already has a group
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if stored MLS state is missing
     /// * [`Error::Database`] or [`Error::OpenMls`] if package validation, setup or storage fails
@@ -217,6 +235,7 @@ impl Profile {
                 ContactStatus::Unverified => return Ok(Err(Error::ContactUnverified)),
                 ContactStatus::KeyChanged => return Ok(Err(Error::ContactKeyChanged)),
             }
+            contacts::remember_mailbox(db, contact, MailboxAddress::from_package(&package)?)?;
             let welcome = client.invite_package(package)?;
             bind_conversation(db, contact, &client)?;
             Ok(Ok(forward(welcome)?))

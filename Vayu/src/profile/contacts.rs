@@ -1,6 +1,8 @@
 //! Local pins for signing keys verified by the user through a trusted channel.
 //! Do not let bowling balls anywhere near this file.
 
+mod invitations;
+
 use std::fmt::Write;
 
 use openmls::prelude::{HashType, OpenMlsCrypto};
@@ -9,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Error, Result};
 
-use super::{Profile, conversation_contact, load_client};
+use super::{Profile, MailboxAddress, conversation_contact, load_client};
+pub(super) use invitations::remember_mailbox;
 
 /// ### Trust state of a given contact key
 ///
@@ -89,6 +92,22 @@ impl Profile {
     ///   conversation cannot be loaded for retirement because required MLS state is missing
     /// * [`Error::Database`] or [`Error::OpenMls`] if reading or updating storage fails
     pub fn verify_contact(&mut self, name: &str, public_key: &[u8]) -> Result<()> {
+        self.save_contact(name, public_key, None)
+    }
+
+    /// ### Replace a contact's address only when explicitly replacing the identity
+    ///
+    /// #### Arguments
+    ///
+    /// * `name` - Local contact name
+    /// * `public_key` - Independently verified signing key
+    /// * `mailbox` - Address from the signed invitation, if available
+    ///
+    /// #### Errors
+    ///
+    /// * Contact validation, conversation retirement or database failures from [`Self::verify_contact`]
+    /// * [`Error::MailboxChanged`] if the existing key has a different address
+    fn save_contact(&mut self, name: &str, public_key: &[u8], mailbox: Option<MailboxAddress>) -> Result<()> {
         check_contact_input(name, public_key)?;
         if public_key == self.contact_key()? {
             return Err(Error::OwnContactKey);
@@ -102,10 +121,14 @@ impl Profile {
             }
             db.execute(
                 "INSERT INTO contacts (name, public_key, needs_verification) VALUES (?1, ?2, 0)
-                 ON CONFLICT(name) DO UPDATE SET public_key = excluded.public_key,
+                 ON CONFLICT(name) DO UPDATE SET mailbox = CASE WHEN public_key = excluded.public_key THEN mailbox END,
+                                                public_key = excluded.public_key,
                                                 needs_verification = 0",
                 params![name, public_key],
             )?;
+            if let Some(address) = mailbox {
+                remember_mailbox(db, name, address)?;
+            }
             Ok(())
         })
     }

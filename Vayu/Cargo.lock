@@ -2555,6 +2555,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "directories",
+ "ed25519-dalek",
  "openmls",
  "openmls_basic_credential",
  "openmls_rust_crypto",

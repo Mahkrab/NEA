@@ -31,3 +31,26 @@ cargo test --locked --manifest-path Vayu/Cargo.toml --no-default-features
 All 27 tests passed in the normal build. All 13 applicable tests passed without SQLCipher, including the checks that Vayu refused to create or open an unprotected profile.
 
 The [terminal](/Vayu/tests/cli.rs), [relay](/Vayu/tests/relay.rs), [client](/Vayu/tests/unit/client.rs) and [profile](/Vayu/tests/profile.rs) tests cover the checks above. Both users were online. The relay accepted the altered message for forwarding even though Watson rejected it. I'll check that a rejected message produces no receipt once recipient acknowledgements exist.
+
+## Milestone 2: authenticated mailboxes
+
+I used temporary profiles and a relay on the same machine. I kept Bell connected while Watson left and came back. I assumed the third user knew Watson's public address and had seen a successful login, but didn't have his private key.
+
+| What I tried | What I expected | What I observed |
+| --- | --- | --- |
+| [Claim Watson's address](/Vayu/tests/unit/relay.rs) with another profile | Refuse the claim whether Watson is online or offline. | Both connections were rejected and closed. The third profile could still log in to its own mailbox. |
+| [Reuse an accepted proof](/Vayu/tests/relay/login.rs) | Require a fresh answer on each connection. | Both the original relay and a new relay rejected the old proof. Each accepted a fresh one. |
+| [Reconnect Watson](/Vayu/tests/unit/relay.rs) | Keep the same chat and deliver only to the intended mailbox. | Bell saw an unavailable recipient while Watson was offline. After reconnecting, Watson decrypted “Back online?” and Bell decrypted “Yes, Bell.” The third connection received no message bytes. |
+| [Restart both clients and the relay](/Vayu/tests/terminal/resume.rs) | Resume the verified conversation without another invitation. | Both clients could send again. After I confirmed `/reset`, reopening that profile left no chat selected. |
+| [Reopen a chat after a key change](/Vayu/tests/cli.rs) | Keep sending blocked until I verify the key. | The warning survived the restart. Cancelling verification left the block in place. |
+
+These checks cover encrypted messages, key changes and reopening a saved chat for [O02, O05 and O13](/docs/project/analysis/README.md#objectives-and-success-criteria). They give me evidence for the login part of O10. I can't sign off O10 until I've tested collection and acknowledgement of queued messages.
+
+I ran the [same two builds](/docs/project/testing/README.md#repeating-the-tests) on Ubuntu 24.04 under WSL2 with Rust 1.98.1. When the builds overlapped, the terminal test without SQLCipher unexpectedly connected. Both builds put the executable at `Vayu/target/debug/vayu`. I ran them one at a time and checked that the build without SQLCipher refused to create a profile.
+
+All 47 tests passed in the normal build and all 16 passed without SQLCipher. I can repeat the three-profile check from the project root with this command.
+
+```zsh
+cargo test --locked --manifest-path Vayu/Cargo.toml --lib \
+  mailbox_owner_reconnects_after_rejected_claims
+```

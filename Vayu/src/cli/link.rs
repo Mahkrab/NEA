@@ -11,7 +11,8 @@ use std::{
 
 use vayu::{
     Error, Result,
-    relay::{PayloadKind, RelayConnection, RelayEvent, RelaySender, Route},
+    profile::MailboxAddress,
+    relay::{PayloadKind, RelayConnection, RelayEvent, RelaySender},
 };
 
 /// ### Maximum wait for a relay submission response
@@ -75,7 +76,7 @@ impl Link {
     ///
     /// #### Arguments
     ///
-    /// * `route` - Destination advertised by the recipient
+    /// * `mailbox` - Verified address of the recipient
     /// * `kind` - Type of encoded MLS payload
     /// * `bytes` - Payload to submit
     ///
@@ -83,8 +84,8 @@ impl Link {
     ///
     /// * `Error::RelayRecipientDisconnected` if the destination is unavailable
     /// * Frame validation errors or `Error::RelayIo` if the submission or response fails
-    pub(super) fn forward(&mut self, route: Route, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
-        if let Err(error) = self.sender.submit(route, kind, bytes) {
+    pub(super) fn forward(&mut self, mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
+        if let Err(error) = self.sender.submit(mailbox, kind, bytes) {
             self.failed = matches!(error, Error::RelayIo(_));
             return Err(error);
         }
