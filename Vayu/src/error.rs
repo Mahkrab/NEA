@@ -61,6 +61,10 @@ pub enum Error {
     InvalidMessageText(Utf8Error),
     /// A relay socket or worker operation failed.
     RelayIo(io::Error),
+    /// The relay rejected the mailbox proof.
+    RelayAuthenticationFailed,
+    /// Another connection has already proved ownership of this mailbox.
+    MailboxInUse,
     /// The relay frame was truncated, malformed or used an unsupported version or kind.
     InvalidRelayFrame,
     /// The declared or outgoing payload exceeds the relay limit.
@@ -123,6 +127,8 @@ impl fmt::Display for Error {
             Self::ExpectedApplicationMessage => "Expected an encrypted application message",
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
             Self::RelayIo(_) => "A relay connection operation failed",
+            Self::RelayAuthenticationFailed => "The relay rejected the mailbox login",
+            Self::MailboxInUse => "This mailbox is already connected. Close the other session and try again",
             Self::InvalidRelayFrame => "Invalid relay frame",
             Self::RelayFrameTooLarge => "Relay frame exceeds the size limit",
             Self::RelayRecipientDisconnected => "The recipient is unavailable on the relay",

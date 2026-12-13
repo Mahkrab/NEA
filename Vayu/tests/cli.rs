@@ -260,6 +260,24 @@ mod terminal {
         (relay, port)
     }
 
+    /// ### Explain why opening the same mailbox twice fails and keep the first session usable
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn duplicate_mailbox_login_is_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_relay, port) = relay();
+        let mut original = Terminal::create(directory.path(), &port);
+        let mut duplicate = Terminal::client(directory.path(), &port);
+        duplicate.hidden("Profile passphrase: ", PASSPHRASE);
+        let result = duplicate.until("This mailbox is already connected. Close the other session and try again");
+        assert!(!result.contains(PASSPHRASE));
+        assert!(!result.contains("Connected to local relay"));
+        duplicate.exit(false);
+        original.share();
+        original.line("/quit");
+        original.exit(true);
+    }
+
     /// ### Run the entire exchange through the normal executable, including a restart
     #[cfg(feature = "sqlcipher")]
     #[test]
@@ -360,7 +378,7 @@ mod terminal {
         let mut watson = Terminal::create(&directory.path().join("watson"), &port);
         // Use the client API on Bell's side so the test can change one byte before submission.
         let mut bell = Profile::create(&directory.path().join("bell"), PASSPHRASE)?;
-        let mut connection = RelayConnection::connect(port.parse().unwrap())?;
+        let mut connection = RelayConnection::connect(port.parse().unwrap(), &bell)?;
         let token = Invitation::share(&mut bell, connection.route())?;
         watson.verify("Bell", &token, &fingerprint(&bell.contact_key()?)?);
         let peer = Invitation::parse(&watson.share().0)?;

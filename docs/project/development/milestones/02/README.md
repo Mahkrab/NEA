@@ -25,3 +25,25 @@ I started a conversation using two temporary profiles in the previous release, t
 The [mailbox tests](/Vayu/tests/mailbox.rs) confirmed that Watson's route and key package changed when he reconnected and ran `/share` again, while his address stayed the same. Changing a byte of the address broke the package signature. I also [forced a database write to fail](/Vayu/tests/unit/mailbox.rs) while replacing a contact. Vayu kept the original key and address, and the conversation still worked.
 
 The relay still uses temporary routes, so I still need `/share` and `/add` after reconnecting. Next I'll have the client prove to the relay that it owns its mailbox.
+
+## Phase 2: proving mailbox ownership
+
+I could copy Watson's address straight out of his invitation. If that was all the relay asked for, I could connect as Watson. I changed the [login](/Vayu/src/relay/login.rs) so the relay gives each new connection a challenge that Watson's profile has to sign.
+
+I already unlock my profile when I start Vayu, so I used the [mailbox key](/Vayu/src/profile/mailbox.rs) stored there. I didn't need another prompt or a key file.
+
+```rust
+let signature = profile.sign_login(challenge)?;
+let proof = [profile.mailbox_address().as_bytes().as_slice(), &signature].concat();
+frame::write(socket, Kind::Proof, 0, &proof)?;
+```
+
+I moved the check into the [thread for each connection](/Vayu/src/relay/server.rs). That way, if Bell connects and never answers, Watson can still log in. Until Bell passes the check, the relay won't forward anything to or from him.
+
+### What I checked
+
+In the [login tests](/Vayu/tests/relay/login.rs) I saved a valid answer, disconnected the owner and sent the same answer on a new connection. I disconnected first so I knew the relay couldn't be refusing me just because the mailbox was busy. It rejected the old answer and accepted a fresh one. I also tried signing with the wrong key and leaving a login unfinished. Neither got a route.
+
+I [opened the same profile in two terminals](/Vayu/tests/cli.rs). The second told me the mailbox was already connected. I could still run `/share` in the first.
+
+The relay now knows which mailbox owns each connection. Bell still sends to a temporary route, so I still need fresh invitations after a reconnect. Next I'll use Watson's saved address to find his current connection.

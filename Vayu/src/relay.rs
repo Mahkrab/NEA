@@ -5,6 +5,7 @@
 //! message type and authenticates the Welcome or application message itself.
 
 mod frame;
+mod login;
 mod server;
 
 use std::{
@@ -12,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Error, Result};
+use crate::{Error, Result, profile::Profile};
 use frame::Kind;
 
 pub use frame::MAX_PAYLOAD_BYTES;
@@ -73,26 +74,27 @@ pub struct RelayConnection {
 
 /// ### Connect to the relay and exchange framed payloads
 impl RelayConnection {
-    /// ### Connect to the IPv4 loopback relay and read the assigned route
+    /// ### Prove ownership of the profile's mailbox on a new loopback connection
     ///
     /// #### Arguments
     ///
     /// * `port` - Listening port of the local relay
+    /// * `profile` - Unlocked profile used to sign this connection's challenge
     ///
     /// #### Errors
     ///
-    /// * [`Error::RelayIo`] if the connection or registration read fails
+    /// * [`Error::RelayIo`] if the connection or login exchange fails
+    /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if the signing key cannot be loaded
+    /// * [`Error::RelayAuthenticationFailed`] if the relay rejects the proof
+    /// * [`Error::MailboxInUse`] if this mailbox is already connected
     /// * [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] for an invalid reply
-    pub fn connect(port: u16) -> Result<Self> {
+    pub fn connect(port: u16, profile: &Profile) -> Result<Self> {
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let stream = TcpStream::connect_timeout(&address.into(), IO_TIMEOUT).map_err(Error::RelayIo)?;
-        stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
-        let registration = frame::read(&stream)?;
-        if !matches!(registration.kind, Kind::Registered) {
-            return Err(Error::InvalidRelayFrame);
-        }
-        Ok(Self { stream, route: Route(registration.route) })
+        let route = login::register(&stream, profile)?;
+        stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
+        Ok(Self { stream, route })
     }
 
     /// ### Return the route assigned for this connection's lifetime
@@ -209,8 +211,8 @@ fn next_event(stream: &TcpStream) -> Result<RelayEvent> {
         Kind::Message => Ok(RelayEvent::Delivery { kind: PayloadKind::Message, bytes: frame.bytes }),
         Kind::Accepted => Ok(RelayEvent::Accepted),
         Kind::Disconnected => Err(Error::RelayRecipientDisconnected),
-        Kind::Registered | Kind::Invalid => Err(Error::InvalidRelayFrame),
         Kind::TooLarge => Err(Error::RelayFrameTooLarge),
+        _ => Err(Error::InvalidRelayFrame),
     });
     if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected)) {
         let _ = stream.shutdown(Shutdown::Both);

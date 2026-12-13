@@ -23,9 +23,9 @@ fn validates_the_signed_credential_and_key() -> vayu::Result<()> {
     };
 
     let relay = LocalRelay::start()?;
-    let connection = RelayConnection::connect(relay.port())?;
     let directory = tempfile::tempdir()?;
     let mut profile = Profile::create(directory.path(), "fixture passphrase")?;
+    let connection = RelayConnection::connect(relay.port(), &profile)?;
     let token = Invitation::share(&mut profile, connection.route())?;
     let invitation = Invitation::parse(&token)?;
     assert_eq!(invitation.route(), connection.route());

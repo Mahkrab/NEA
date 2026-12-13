@@ -7,7 +7,7 @@ use crate::{Error, Result};
 /// ### Maximum payload size in bytes for either MLS frame type
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// ### Supported wire protocol version
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// ### Length of the version, kind and route fields in bytes
 const HEADER_BYTES: usize = 10;
 
@@ -29,6 +29,14 @@ pub(super) enum Kind {
     Invalid = 6,
     /// The frame exceeds the payload limit.
     TooLarge = 7,
+    /// Fresh random bytes for this connection only.
+    Challenge = 8,
+    /// Mailbox address followed by its signature over the login challenge.
+    Proof = 9,
+    /// Failed login. The relay closes the socket after this response.
+    Rejected = 10,
+    /// The owner already has an active connection.
+    InUse = 11,
 }
 
 /// ### Decoded frame
@@ -37,7 +45,7 @@ pub(super) struct Frame {
     pub kind: Kind,
     /// Destination or assigned route, or zero for control responses.
     pub route: u64,
-    /// Encoded MLS payload, empty for control frames.
+    /// Encoded MLS payload or login data, empty for status responses.
     pub bytes: Vec<u8>,
 }
 
@@ -76,6 +84,10 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
         5 => Kind::Disconnected,
         6 => Kind::Invalid,
         7 => Kind::TooLarge,
+        8 => Kind::Challenge,
+        9 => Kind::Proof,
+        10 => Kind::Rejected,
+        11 => Kind::InUse,
         _ => return Err(Error::InvalidRelayFrame),
     };
     let route = u64::from_be_bytes(route);
@@ -134,6 +146,8 @@ fn validate(kind: Kind, route: u64, payload_length: usize) -> Result<()> {
     let valid = match kind {
         Kind::Welcome | Kind::Message => route != 0 && payload_length != 0,
         Kind::Registered => route != 0 && payload_length == 0,
+        Kind::Challenge => route == 0 && payload_length == 32,
+        Kind::Proof => route == 0 && payload_length == 32 + 64,
         _ => route == 0 && payload_length == 0,
     };
     if !valid {

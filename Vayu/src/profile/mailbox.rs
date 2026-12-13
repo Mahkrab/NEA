@@ -1,6 +1,6 @@
 //! Stable mailbox keys and their binding to signed MLS key packages.
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, Signature, SigningKey, VerifyingKey};
 use openmls::prelude::{
     Capabilities, Extension, Extensions, ExtensionType, KeyPackage, KeyPackageBuilder, OpenMlsRand, UnknownExtension,
 };
@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use zeroize::Zeroizing;
 
 use crate::{Error, Result};
+use super::Profile;
 
 /// ### Private-use MLS key package extension for Vayu mailbox addresses
 const MAILBOX_EXTENSION: u16 = 0xf001;
@@ -126,12 +127,79 @@ pub(super) fn initialise(db: &Connection) -> Result<()> {
 /// * [`Error::MailboxKeyUnavailable`] if the key pair is missing or inconsistent
 /// * [`Error::Database`] if reading the database fails
 pub(super) fn load(db: &Connection) -> Result<MailboxAddress> {
+    Ok(MailboxAddress(load_key(db)?.verifying_key().to_bytes()))
+}
+
+/// ### Read the private key only for the operation that needs it
+///
+/// #### Arguments
+///
+/// * `db` - Unlocked profile database
+///
+/// #### Errors
+///
+/// * [`Error::MailboxKeyUnavailable`] if either half is missing or the pair disagrees
+/// * [`Error::Database`] if the query fails
+fn load_key(db: &Connection) -> Result<SigningKey> {
     let pair = db
         .query_row("SELECT key_pair FROM mailbox WHERE singleton = 1", [], |row| {
             row.get::<_, [u8; 64]>(0).map(Zeroizing::new)
         })
         .optional()?
         .ok_or(Error::MailboxKeyUnavailable)?;
-    let key = SigningKey::from_keypair_bytes(&pair).map_err(|_| Error::MailboxKeyUnavailable)?;
-    Ok(MailboxAddress(key.verifying_key().to_bytes()))
+    SigningKey::from_keypair_bytes(&pair).map_err(|_| Error::MailboxKeyUnavailable)
+}
+
+/// ### Bind the signature to a Vayu login and the claimed mailbox
+///
+/// Both fields after the fixed label are exactly 32 bytes.
+///
+/// #### Arguments
+///
+/// * `address` - Public mailbox key claimed in the proof
+/// * `challenge` - Random bytes issued for this connection
+fn login_message(address: &[u8; 32], challenge: &[u8; 32]) -> Vec<u8> {
+    [b"Vayu mailbox login v1\0".as_slice(), address, challenge].concat()
+}
+
+impl Profile {
+    /// ### Sign one relay challenge without exposing the private key
+    ///
+    /// #### Arguments
+    ///
+    /// * `challenge` - Random bytes received from the relay
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::MailboxKeyUnavailable`] if the key is missing, damaged or has changed since unlock
+    /// * [`Error::Database`] if reading the key fails
+    pub(crate) fn sign_login(&self, challenge: &[u8; 32]) -> Result<[u8; 64]> {
+        let key = load_key(&self.connection)?;
+        if key.verifying_key().as_bytes() != self.mailbox.as_bytes() {
+            return Err(Error::MailboxKeyUnavailable);
+        }
+        Ok(key.sign(&login_message(self.mailbox.as_bytes(), challenge)).to_bytes())
+    }
+}
+
+impl MailboxAddress {
+    /// ### Recover the authenticated address from a mailbox proof
+    ///
+    /// #### Arguments
+    ///
+    /// * `proof` - Claimed public key followed by the Ed25519 signature
+    /// * `challenge` - Challenge issued by the relay on this socket
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::RelayAuthenticationFailed`] for an invalid key, signature or proof length
+    pub(crate) fn verify_login(proof: &[u8], challenge: &[u8; 32]) -> Result<Self> {
+        let (address, signature) = proof.split_first_chunk::<32>().ok_or(Error::RelayAuthenticationFailed)?;
+        let key = VerifyingKey::from_bytes(address).map_err(|_| Error::RelayAuthenticationFailed)?;
+        let signature = Signature::from_slice(signature).map_err(|_| Error::RelayAuthenticationFailed)?;
+        // Strict verification also rejects weak public keys.
+        key.verify_strict(&login_message(address, challenge), &signature)
+            .map_err(|_| Error::RelayAuthenticationFailed)?;
+        Ok(Self(*address))
+    }
 }

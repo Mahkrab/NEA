@@ -77,8 +77,10 @@ fn failed_upgrade_leaves_version_one_intact() -> Result<()> {
 fn damaged_mailbox_fails_closed() -> Result<()> {
     let root = tempfile::tempdir()?;
     let profile = Profile::create(root.path(), PASSPHRASE)?;
+    let relay = LocalRelay::start()?;
     for sql in ["UPDATE mailbox SET key_pair = zeroblob(64)", "DELETE FROM mailbox"] {
         profile.connection.execute_batch(sql)?;
+        assert!(matches!(RelayConnection::connect(relay.port(), &profile), Err(Error::MailboxKeyUnavailable)));
         let file = root.path().join(DATABASE_NAME);
         let before = fs::read(&file)?;
         assert!(matches!(Profile::open(root.path(), PASSPHRASE), Err(Error::MailboxKeyUnavailable)));
@@ -94,7 +96,7 @@ fn conflicting_mailbox_does_not_overwrite_the_pin() -> Result<()> {
     let mut bell = Profile::create(&root.path().join("bell"), PASSPHRASE)?;
     let mut watson = Profile::create(&root.path().join("watson"), PASSPHRASE)?;
     let relay = LocalRelay::start()?;
-    let connection = RelayConnection::connect(relay.port())?;
+    let connection = RelayConnection::connect(relay.port(), &watson)?;
     let first = Invitation::parse(&Invitation::share(&mut watson, connection.route())?)?;
     bell.verify_invitation("Watson", &first)?;
     // Simulate two copies of the same identity advertising different mailbox keys.
@@ -116,9 +118,10 @@ fn failed_mailbox_write_rolls_back_identity_replacement() -> Result<()> {
     let mut watson = Profile::create(&root.path().join("watson"), PASSPHRASE)?;
     let mut other = Profile::create(&root.path().join("other"), PASSPHRASE)?;
     let relay = LocalRelay::start()?;
-    let connection = RelayConnection::connect(relay.port())?;
+    let connection = RelayConnection::connect(relay.port(), &watson)?;
     let original = Invitation::parse(&Invitation::share(&mut watson, connection.route())?)?;
-    let replacement = Invitation::parse(&Invitation::share(&mut other, connection.route())?)?;
+    let other_connection = RelayConnection::connect(relay.port(), &other)?;
+    let replacement = Invitation::parse(&Invitation::share(&mut other, other_connection.route())?)?;
     bell.verify_invitation("Watson", &original)?;
     watson.verify_contact("Bell", &bell.contact_key()?)?;
     watson.join("Bell", &bell.invite("Watson", original.key_package())?)?;

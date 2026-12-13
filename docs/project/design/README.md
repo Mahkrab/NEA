@@ -50,7 +50,7 @@ MLS key-state changes need consistent ordering. Delayed messages need bounded re
 
 When Watson reconnects, the relay gives him a new route. Bell still knows Watson's signing key, but the old route no longer reaches him. I wanted an address that Bell could keep even when Watson disconnects.
 
-I chose a separate Ed25519 key pair for each mailbox. **The 32-byte public key is the address.** The existing MLS identifier is a random label, so knowing it wouldn't prove who controls the mailbox. With a separate key I can prove ownership to the relay without using the MLS signing key for logins. The trade-off is that the relay will be able to link visits to the same mailbox.
+I chose a separate Ed25519 key pair for each mailbox. **The 32-byte public key is the address.** The existing MLS identifier is a random label, so knowing it wouldn't prove who controls the mailbox. With a separate key I can prove ownership to the relay without using the MLS signing key for logins. The trade-off is that the relay can link visits to the same mailbox.
 
 ### How I save a contact's address
 
@@ -58,11 +58,31 @@ I put the address inside the [signed MLS key package](https://www.rfc-editor.org
 
 If Watson's signing key changes, Bell has to verify it again. Until then, Vayu blocks access to the saved contact's address. Verifying a replacement identity replaces the old address and ends the old conversation.
 
-### Proving ownership to the relay (proposed)
+### Proving ownership to the relay
 
-The signature on an invitation tells Bell which address Watson advertised. The relay will still need to check who is connecting. On registration and each reconnect, I plan to have the relay issue a fresh, single-use random challenge for that connection. The client will sign a fixed Vayu login label, the mailbox address and the challenge with its private mailbox key. The relay will verify the signature using the address and reject expired or reused challenges.
+Anyone with Watson's invitation can see his mailbox address. I need the relay to check that the client connecting as Watson also has the private key. I use the same check the first time he connects and every time he comes back.
 
-I'll keep outstanding challenges and the mapping from authenticated mailboxes to live connections in memory. Disconnecting removes the connection. A relay restart clears both, so clients will need to prove ownership again. This avoids keeping a permanent account directory. I'll use the authenticated connection to restrict collection and acknowledgement to the mailbox owner for [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
+```mermaid
+sequenceDiagram
+    participant W as Watson's client
+    participant R as Local relay
+    W->>R: Open a connection
+    R->>W: Send a fresh 32-byte challenge
+    W->>W: Sign the login label, address and challenge
+    W->>R: Return the address and signature
+    R->>R: Check the proof and whether the mailbox is free
+    alt Valid proof and mailbox free
+        R->>W: Confirm the temporary route
+    else Invalid proof or mailbox already connected
+        R-->>W: Refuse the new connection
+    end
+```
+
+I give the client five seconds to answer. The client does this automatically once I've unlocked the profile. The fixed label ties the signature to a Vayu mailbox login. The relay uses the address as the [Ed25519 verification key](https://docs.rs/ed25519-dalek/2.2.0/ed25519_dalek/struct.VerifyingKey.html#method.verify_strict) and checks the signature against the challenge it sent on that socket. It accepts one attempt. A new connection gets a different challenge, so a recorded answer won't work again.
+
+I keep the challenges and live connections in memory. I allow one connection per mailbox so opening a second copy of a profile can't interrupt the first session. Disconnecting frees the mailbox. Restarting the relay clears the whole list.
+
+This check assumes I started the intended local relay. It proves control of a mailbox to that relay. The client still has no way to verify the relay's identity. I'll use the authenticated connection to restrict collection and acknowledgement to the mailbox owner for [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
 
 ## Client storage
 
@@ -85,7 +105,7 @@ I run one relay process and two client processes on the same machine. Each clien
 | Command-line client | Create or open a profile, add and verify a contact, connect, send text and display received messages or errors. |
 | Profile store | Protect each client's identity keys, contact records and MLS conversation state. |
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
-| Local relay | Accept connections on the loopback interface and forward framed data to the intended connected client. It has no client private keys. |
+| Local relay | Check mailbox ownership on loopback and forward framed data between authenticated clients. It has no client private keys. |
 
 Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
 
@@ -124,7 +144,7 @@ The invitation starts with `vayu1:`. Its URL-safe Base64 body contains the curre
 
 Each `/share` produces a fresh single-use package with the same mailbox address. An older invitation without an address is rejected. A fresh invitation signed by an already verified contact fills in their missing address without another fingerprint check. The private package material stays in the protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
-The local relay uses a length-prefixed frame with a version, a frame type, an opaque destination identifier and an MLS payload. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The current relay uses a big-endian length and routing identifier, with a maximum payload of 64 KiB. The routing header is transport metadata and is not authenticated by MLS.
+The client and relay both use version 2 of the local protocol. Each frame starts with its length, version, type and route. The challenge and proof use route zero because the client has no confirmed route yet. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The current relay uses a big-endian length and routing identifier, with a maximum payload of 64 KiB. The routing header is transport metadata and is not authenticated by MLS.
 
 ### Setting up a conversation
 
@@ -160,6 +180,8 @@ The receiving client checks that the message belongs to the expected conversatio
 | Situation | Intended response |
 | --- | --- |
 | Incorrect passphrase or inaccessible profile | Report that the profile could not be opened. Keep the existing profile intact. |
+| Invalid or expired mailbox proof | Close the connection. Require a fresh challenge on the next attempt. |
+| Mailbox already connected | Keep the original session open and tell the second client to close it before trying again. |
 | Unverified contact, changed key or invalid key package | Explain the problem and block conversation setup or sending until verification succeeds. |
 | Malformed frame, wrong conversation or modified ciphertext | Reject the input and show no message text. Do not report recipient acceptance. |
 | Recipient disconnected or relay unavailable | Report a delivery failure or an unconfirmed result. A lost relay response is not proof that the frame was never accepted. |
