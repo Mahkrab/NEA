@@ -1,7 +1,7 @@
-//! Interactive commands and the active local delivery route.
+//! Interactive commands for a verified contact and their mailbox.
 //!
-//! Contact pins and MLS state live in the protected profile. A peer's route
-//! and public key package are selected from an invitation during each session.
+//! The profile keeps the mailbox and MLS state. The selected invitation
+//! supplies the single-use package for starting a conversation.
 
 use std::{
     io::{self, Write},
@@ -13,7 +13,7 @@ use vayu::{
     Error, Result as VayuResult,
     invitation::Invitation,
     profile::{Profile, ContactStatus, fingerprint},
-    relay::{PayloadKind, RelayConnection, Route},
+    relay::{PayloadKind, RelayConnection},
 };
 
 use super::{
@@ -32,7 +32,7 @@ const HELP: &str = "/share       Generate a fresh invitation and show my fingerp
 Both clients use /share and /add before one uses /chat.
 Compare fingerprints in person or through an already trusted channel.
 Type a message on its own line. Use /send TEXT for text beginning with a slash.
-After reconnecting, exchange fresh invitations and use /add to refresh the routes.
+After restarting this client, use /add to select your contact again.
 A saved conversation can resume without /chat.";
 
 /// ### Maximum UTF-8 message length in bytes
@@ -62,7 +62,6 @@ impl Prompt {
 /// ### Profile and session-local destination, owned by the terminal thread
 struct Session {
     profile: Profile,
-    route: Route,
     peer: Option<(String, Invitation)>,
     prompt: Prompt,
     link: Link,
@@ -80,7 +79,6 @@ struct Session {
 /// * Terminal, profile or relay errors end the session
 pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
     let (events, input) = mpsc::sync_channel(32);
-    let route = connection.route();
     let link = Link::start(connection, events.clone()).map_err(CliError::RelayLost)?;
     thread::Builder::new().name("vayu-input".into()).spawn(move || {
         loop {
@@ -93,10 +91,10 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
         }
     })?;
 
-    let mut session = Session { profile, route, peer: None, prompt: Prompt::Command, link };
+    let mut session = Session { profile, peer: None, prompt: Prompt::Command, link };
     println!("Connected to local relay. Type /help for commands.");
     if let Some(contact) = session.profile.conversation_contact()? {
-        println!("Saved conversation with {}. Use /add to refresh their route.", display(&contact));
+        println!("Saved conversation with {}. Use /add to select them again.", display(&contact));
     }
     loop {
         print!("{}", session.prompt.label());
@@ -185,7 +183,7 @@ impl Session {
     ///
     /// * Profile, key-package or fingerprint errors prevent invitation generation
     fn share(&mut self) -> VayuResult<()> {
-        let invitation = Invitation::share(&mut self.profile, self.route)?;
+        let invitation = Invitation::share(&mut self.profile)?;
         println!("Invitation: {invitation}");
         println!("My fingerprint: {}", fingerprint(&self.profile.contact_key()?)?);
         Ok(())
@@ -208,8 +206,8 @@ impl Session {
         if invitation.public_key() == self.profile.contact_key()? {
             return Err(Error::OwnContactKey);
         }
-        if invitation.route() == self.route {
-            println!("That route points to this client. Use a current invitation from the same relay.");
+        if invitation.mailbox_address() == self.profile.mailbox_address() {
+            println!("This invitation points to your own mailbox. Ask for a different invitation.");
             return Ok(());
         }
 
@@ -228,12 +226,12 @@ impl Session {
         Ok(())
     }
 
-    /// ### Select a verified peer's current route and package
+    /// ### Select a verified peer's mailbox and package
     ///
     /// #### Arguments
     ///
     /// * `name` - Local name for the verified contact
-    /// * `invitation` - Validated invitation holding the current route
+    /// * `invitation` - Validated invitation holding the signed mailbox
     /// * `status` - Status displayed before selecting the peer
     fn select(&mut self, name: String, invitation: Invitation, status: &str) {
         println!("{status}. Selected {}.", display(&name));
@@ -248,7 +246,7 @@ impl Session {
     fn chat(&mut self) -> VayuResult<()> {
         let (name, invitation) = verified_peer(&self.profile, self.peer.as_ref())?;
         let result = self.profile.invite_with(name, invitation.key_package(), |welcome| {
-            match self.link.forward(invitation.route(), PayloadKind::Welcome, &welcome) {
+            match self.link.forward(invitation.mailbox_address(), PayloadKind::Welcome, &welcome) {
                 // An explicit rejection leaves the local group uncreated. If the reply
                 // was lost, keep the group in case the other client already joined.
                 Err(error @ (Error::RelayRecipientDisconnected | Error::RelayFrameTooLarge)) => Err(error),
@@ -279,7 +277,8 @@ impl Session {
         }
         let (name, invitation) = verified_peer(&self.profile, self.peer.as_ref())?;
         let encrypted = self.profile.encrypt_for(name, text)?;
-        self.link.forward(invitation.route(), PayloadKind::Message, &encrypted)?;
+        self.link
+            .forward(invitation.mailbox_address(), PayloadKind::Message, &encrypted)?;
         println!("Relay accepted for forwarding. Recipient confirmation is unavailable.");
         Ok(())
     }
@@ -322,6 +321,7 @@ impl Session {
 ///
 /// * `Error::ContactUnverified` if no peer or trusted key is available
 /// * `Error::ContactKeyChanged` if the invitation no longer matches the pin
+/// * `Error::MailboxChanged` if the selected address differs from the saved mailbox
 /// * Database errors prevent reading the pin
 fn verified_peer<'a>(
     profile: &Profile,
@@ -330,6 +330,9 @@ fn verified_peer<'a>(
     let (name, invitation) = peer.ok_or(Error::ContactUnverified)?;
     if profile.verified_contact_key(name)? != invitation.public_key() {
         return Err(Error::ContactKeyChanged);
+    }
+    if profile.contact_mailbox(name)? != Some(invitation.mailbox_address()) {
+        return Err(Error::MailboxChanged);
     }
     Ok((name, invitation))
 }

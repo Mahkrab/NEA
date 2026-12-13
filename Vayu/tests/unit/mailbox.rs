@@ -95,13 +95,11 @@ fn conflicting_mailbox_does_not_overwrite_the_pin() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut bell = Profile::create(&root.path().join("bell"), PASSPHRASE)?;
     let mut watson = Profile::create(&root.path().join("watson"), PASSPHRASE)?;
-    let relay = LocalRelay::start()?;
-    let connection = RelayConnection::connect(relay.port(), &watson)?;
-    let first = Invitation::parse(&Invitation::share(&mut watson, connection.route())?)?;
+    let first = Invitation::parse(&Invitation::share(&mut watson)?)?;
     bell.verify_invitation("Watson", &first)?;
     // Simulate two copies of the same identity advertising different mailbox keys.
     watson.mailbox = bell.mailbox_address();
-    let second = Invitation::parse(&Invitation::share(&mut watson, connection.route())?)?;
+    let second = Invitation::parse(&Invitation::share(&mut watson)?)?;
     assert!(matches!(bell.check_invitation("Watson", &second), Err(Error::MailboxChanged)));
     assert!(matches!(bell.verify_invitation("Watson", &second), Err(Error::MailboxChanged)));
     assert!(matches!(bell.invite("Watson", second.key_package()), Err(Error::MailboxChanged)));
@@ -117,11 +115,8 @@ fn failed_mailbox_write_rolls_back_identity_replacement() -> Result<()> {
     let mut bell = Profile::create(&root.path().join("bell"), PASSPHRASE)?;
     let mut watson = Profile::create(&root.path().join("watson"), PASSPHRASE)?;
     let mut other = Profile::create(&root.path().join("other"), PASSPHRASE)?;
-    let relay = LocalRelay::start()?;
-    let connection = RelayConnection::connect(relay.port(), &watson)?;
-    let original = Invitation::parse(&Invitation::share(&mut watson, connection.route())?)?;
-    let other_connection = RelayConnection::connect(relay.port(), &other)?;
-    let replacement = Invitation::parse(&Invitation::share(&mut other, other_connection.route())?)?;
+    let original = Invitation::parse(&Invitation::share(&mut watson)?)?;
+    let replacement = Invitation::parse(&Invitation::share(&mut other)?)?;
     bell.verify_invitation("Watson", &original)?;
     watson.verify_contact("Bell", &bell.contact_key()?)?;
     watson.join("Bell", &bell.invite("Watson", original.key_package())?)?;

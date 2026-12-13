@@ -67,7 +67,10 @@ fn limits_outgoing_payloads_and_forwards_the_maximum() -> Result<()> {
     let mut sender = RelayConnection::connect(relay.port(), &bell)?;
     let mut recipient = RelayConnection::connect(relay.port(), &watson)?;
     let bytes = vec![0xa5; MAX_PAYLOAD_BYTES + 1];
-    assert!(matches!(sender.submit(recipient.route(), PayloadKind::Message, &bytes), Err(Error::RelayFrameTooLarge)));
+    assert!(matches!(
+        sender.submit(recipient.mailbox_address(), PayloadKind::Message, &bytes),
+        Err(Error::RelayFrameTooLarge)
+    ));
     let _ = deliver(&mut sender, &mut recipient, PayloadKind::Message, &bytes[..MAX_PAYLOAD_BYTES])?;
     Ok(())
 }
@@ -87,7 +90,7 @@ fn deliver(
     kind: PayloadKind,
     bytes: &[u8],
 ) -> Result<Vec<u8>> {
-    sender.submit(recipient.route(), kind, bytes)?;
+    sender.submit(recipient.mailbox_address(), kind, bytes)?;
     assert_eq!(sender.next_event()?, RelayEvent::Accepted);
     let RelayEvent::Delivery { kind: received_kind, bytes: delivered } = recipient.next_event()? else {
         panic!("expected a forwarded payload");
@@ -101,74 +104,104 @@ fn deliver(
 #[test]
 fn rejects_malformed_and_oversized_input() -> Result<()> {
     let relay = LocalRelay::start()?;
-    let empty_message = wire_header(10, 2, 3, 1);
-    let future_version = wire_header(11, 3, 3, 1);
-    let unknown_kind = wire_header(11, 2, 0xff, 1);
-    let forged_acceptance = wire_header(10, 2, 4, 0);
-    let truncated = wire_header(11, 2, 3, 1);
-    let too_large = (11 + MAX_PAYLOAD_BYTES as u32).to_be_bytes();
+    let mut weak_key = wire_header(35, 3, 3).to_vec();
+    weak_key.extend([0; 32]);
+    let mut truncated = message_frame(login::address(2), b"x");
+    truncated.pop();
+    let too_large = (35 + MAX_PAYLOAD_BYTES as u32).to_be_bytes();
     for (data, close_write, response) in [
-        (empty_message.as_slice(), false, 6),
-        (&future_version, false, 6),
-        (&unknown_kind, false, 6),
-        (&forged_acceptance, false, 6),
-        (&truncated, true, 6),
-        (&too_large, false, 7),
+        (wire_header(2, 3, 3).to_vec(), false, 6),  // missing mailbox
+        (wire_header(35, 2, 3).to_vec(), false, 6), // old numeric route protocol
+        (wire_header(35, 4, 3).to_vec(), false, 6), // future version
+        (wire_header(35, 3, 0xff).to_vec(), false, 6),
+        (wire_header(2, 3, 4).to_vec(), false, 6), // forged acceptance
+        (wire_header(35, 3, 3).to_vec(), true, 6), // truncated mailbox
+        (message_frame(login::address(2), &[]), false, 6),
+        (weak_key, false, 6),
+        (truncated, true, 6),
+        (too_large.to_vec(), false, 7),
     ] {
         let (mut stream, _) = raw_client(&relay, 1)?;
-        stream.write_all(data)?;
+        stream.write_all(&data)?;
         if close_write {
             stream.shutdown(Shutdown::Write)?;
         }
         // For oversized input, the length alone is enough to reject the frame.
-        let mut reply = [0; 14];
+        let mut reply = [0; 6];
         stream.read_exact(&mut reply)?;
-        assert_eq!(reply, wire_header(10, 2, response, 0));
+        assert_eq!(reply, wire_header(2, 3, response));
         assert_eq!(stream.read(&mut [0])?, 0);
     }
 
     // A different client can still forward a full-sized frame after all the failures.
     let (mut sender, _) = raw_client(&relay, 2)?;
-    let (mut recipient, route) = raw_client(&relay, 3)?;
-    let mut message = wire_header(10 + MAX_PAYLOAD_BYTES as u32, 2, 3, route).to_vec();
-    message.resize(message.len() + MAX_PAYLOAD_BYTES, 0xa5);
+    let (mut recipient, mailbox) = raw_client(&relay, 3)?;
+    let message = message_frame(mailbox, &vec![0xa5; MAX_PAYLOAD_BYTES]);
     sender.write_all(&message)?;
-    let mut response = [0; 14];
+    let mut response = [0; 6];
     sender.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(10, 2, 4, 0));
+    assert_eq!(response, wire_header(2, 3, 4));
     let mut received = vec![0; message.len()];
     recipient.read_exact(&mut received)?;
     assert_eq!(received, message);
     Ok(())
 }
 
-/// ### Report a stale route after a recipient disconnects
+/// ### Keep the sender online and resolve the same address when the owner returns
 #[test]
-fn reports_a_disconnected_recipient_and_keeps_the_sender_connected() -> Result<()> {
+fn routes_to_the_current_owner_without_queuing_offline_messages() -> Result<()> {
     let relay = LocalRelay::start()?;
     let (mut sender, _) = raw_client(&relay, 1)?;
-    let (mut recipient, closed_route) = raw_client(&relay, 2)?;
+    let (mut recipient, mailbox) = raw_client(&relay, 2)?;
     recipient.shutdown(Shutdown::Write)?;
-    // EOF follows relay route removal, so there is no race with the disconnect.
+    // EOF follows removal, so the next submission cannot race the disconnect.
     assert_eq!(recipient.read(&mut [0])?, 0);
-    let (mut replacement, live_route) = raw_client(&relay, 2)?;
-    assert_ne!(live_route, closed_route);
+    let (mut other, other_mailbox) = raw_client(&relay, 3)?;
 
-    let mut submission = [0; 15];
-    submission[..14].copy_from_slice(&wire_header(11, 2, 3, closed_route));
-    submission[14] = 0x42;
-    sender.write_all(&submission)?;
-    let mut response = [0; 14];
+    sender.write_all(&message_frame(mailbox, b"offline"))?;
+    let mut response = [0; 6];
     sender.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(10, 2, 5, 0));
+    assert_eq!(response, wire_header(2, 3, 5));
 
-    submission[..14].copy_from_slice(&wire_header(11, 2, 3, live_route));
-    sender.write_all(&submission)?;
-    sender.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(10, 2, 4, 0));
-    let mut delivery = [0; 15];
-    replacement.read_exact(&mut delivery)?;
-    assert_eq!(delivery, submission);
+    let (mut replacement, address) = raw_client(&relay, 2)?;
+    assert_eq!(address, mailbox);
+    // Each socket must see only its own new delivery, with no queued or misdirected bytes.
+    for (destination, client) in [(mailbox, &mut replacement), (other_mailbox, &mut other)] {
+        let submission = message_frame(destination, b"online");
+        sender.write_all(&submission)?;
+        sender.read_exact(&mut response)?;
+        assert_eq!(response, wire_header(2, 3, 4));
+        let mut delivery = vec![0; submission.len()];
+        client.read_exact(&mut delivery)?;
+        assert_eq!(delivery, submission);
+    }
+    Ok(())
+}
+
+/// ### Reject a delivery for another mailbox before passing it to the application
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn client_rejects_a_misdirected_frame() -> Result<()> {
+    use std::net::{Ipv4Addr, TcpListener};
+
+    let root = tempfile::tempdir()?;
+    let profile = Profile::create(root.path(), "wrong destination fixture")?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    // A stand-in relay deliberately returns a different destination after registration.
+    let relay = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        socket.write_all(&wire_header(34, 3, 8))?;
+        socket.write_all(&[42; 32])?;
+        let mut proof = [0; 102];
+        socket.read_exact(&mut proof)?;
+        socket.write_all(&wire_header(2, 3, 1))?;
+        socket.write_all(&message_frame(login::address(2), b"wrong mailbox"))
+    });
+    let mut client = RelayConnection::connect(port, &profile)?;
+    assert!(matches!(client.next_event(), Err(Error::InvalidRelayFrame)));
+    relay.join().unwrap()?;
     Ok(())
 }
 
@@ -191,12 +224,23 @@ fn stopping_the_relay_closes_client_connections() -> Result<()> {
 /// * `length` - Number of bytes following the length field
 /// * `version` - Wire protocol version
 /// * `kind` - Wire frame kind byte
-/// * `route` - Route encoded in the header
-fn wire_header(length: u32, version: u8, kind: u8, route: u64) -> [u8; 14] {
-    let mut header = [0; 14];
+fn wire_header(length: u32, version: u8, kind: u8) -> [u8; 6] {
+    let mut header = [0; 6];
     header[..4].copy_from_slice(&length.to_be_bytes());
     header[4] = version;
     header[5] = kind;
-    header[6..].copy_from_slice(&route.to_be_bytes());
     header
+}
+
+/// ### Encode a message independently of the client library
+///
+/// #### Arguments
+///
+/// * `mailbox` - Public key of the intended recipient
+/// * `bytes` - Test payload
+fn message_frame(mailbox: [u8; 32], bytes: &[u8]) -> Vec<u8> {
+    let mut frame = wire_header(34 + bytes.len() as u32, 3, 3).to_vec();
+    frame.extend(mailbox);
+    frame.extend_from_slice(bytes);
+    frame
 }

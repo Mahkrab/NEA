@@ -26,7 +26,7 @@ impl MailboxAddress {
         &self.0
     }
 
-    /// ### Check the encoding of a stored or advertised mailbox key
+    /// ### Check the encoding of a stored or received mailbox key
     ///
     /// #### Arguments
     ///
@@ -35,7 +35,7 @@ impl MailboxAddress {
     /// #### Errors
     ///
     /// * [`Error::InvalidMailboxAddress`] for a malformed or weak key
-    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
         let bytes = bytes.try_into().map_err(|_| Error::InvalidMailboxAddress)?;
         let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::InvalidMailboxAddress)?;
         if key.is_weak() {

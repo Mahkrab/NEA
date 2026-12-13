@@ -47,3 +47,24 @@ In the [login tests](/Vayu/tests/relay/login.rs) I saved a valid answer, disconn
 I [opened the same profile in two terminals](/Vayu/tests/cli.rs). The second told me the mailbox was already connected. I could still run `/share` in the first.
 
 The relay now knows which mailbox owns each connection. Bell still sends to a temporary route, so I still need fresh invitations after a reconnect. Next I'll use Watson's saved address to find his current connection.
+
+## Phase 3: sending to a mailbox
+
+Watson used to have to send Bell a fresh invitation every time he reconnected. The only thing Bell needed from it was the new connection number. I already had Watson's address saved, so I took the number out of [new invitations](/Vayu/src/invitation.rs).
+
+Now Bell sends the Welcome or encrypted message to Watson's mailbox. I changed the [relay](/Vayu/src/relay/server.rs) to look up the connection each time it gets a message.
+
+```rust
+let Some(&route) = registry.mailboxes.get(&mailbox) else { return Kind::Disconnected };
+let Some(connection) = registry.connections.get(&route) else { return Kind::Disconnected };
+```
+
+The connection number stays inside the relay. If Watson goes offline, Bell sees `The recipient is unavailable on the relay` and can carry on using the same session.
+
+### What I checked
+
+In the [terminal test](/Vayu/tests/cli.rs), I closed Watson's client just before Bell ran `/chat`. The relay reported that Watson was unavailable. Once Watson came back, Bell could retry `/chat` with the same invitation. This also checked that the failed attempt hadn't left Bell with half a conversation.
+
+I then [restarted the relay](/Vayu/tests/mailbox.rs) and connected the two profiles in reverse order. Bell now had Watson's old connection number. I sent `Welcome back` using the address saved in Bell's profile and Watson decrypted it.
+
+The [relay tests](/Vayu/tests/relay.rs) also checked that a message sent while the recipient was offline didn't turn up later. I still have to select the contact with `/add` on the client I restart. Next I'll have it pick up the saved conversation itself.

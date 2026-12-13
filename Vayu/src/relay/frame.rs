@@ -2,49 +2,47 @@
 
 use std::io::{ErrorKind, Read, Write};
 
-use crate::{Error, Result};
+use crate::{Error, Result, profile::MailboxAddress};
+use super::PayloadKind;
 
 /// ### Maximum payload size in bytes for either MLS frame type
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// ### Supported wire protocol version
-const VERSION: u8 = 2;
-/// ### Length of the version, kind and route fields in bytes
-const HEADER_BYTES: usize = 10;
+const VERSION: u8 = 3;
+/// ### Version and kind shared by every frame
+const HEADER_BYTES: usize = 2;
+/// ### Destination key carried only by MLS frames
+const ADDRESS_BYTES: usize = 32;
 
 /// ### Wire frame kinds
 #[derive(Clone, Copy)]
-#[repr(u8)]
 pub(super) enum Kind {
-    /// Route assigned to a newly connected client.
-    Registered = 1,
-    /// MLS Welcome payload.
-    Welcome = 2,
-    /// Encrypted application message payload.
-    Message = 3,
+    /// The relay has authenticated this connection.
+    Registered,
+    /// Only MLS payloads carry a destination mailbox.
+    Payload(PayloadKind, MailboxAddress),
     /// Forwarding to the recipient socket succeeded.
-    Accepted = 4,
-    /// The destination route is unavailable.
-    Disconnected = 5,
+    Accepted,
+    /// The destination mailbox is unavailable.
+    Disconnected,
     /// The received frame is invalid.
-    Invalid = 6,
+    Invalid,
     /// The frame exceeds the payload limit.
-    TooLarge = 7,
+    TooLarge,
     /// Fresh random bytes for this connection only.
-    Challenge = 8,
+    Challenge,
     /// Mailbox address followed by its signature over the login challenge.
-    Proof = 9,
+    Proof,
     /// Failed login. The relay closes the socket after this response.
-    Rejected = 10,
+    Rejected,
     /// The owner already has an active connection.
-    InUse = 11,
+    InUse,
 }
 
 /// ### Decoded frame
 pub(super) struct Frame {
     /// Frame purpose, including transport control messages.
     pub kind: Kind,
-    /// Destination or assigned route, or zero for control responses.
-    pub route: u64,
     /// Encoded MLS payload or login data, empty for status responses.
     pub bytes: Vec<u8>,
 }
@@ -65,21 +63,27 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
     reader.read_exact(&mut length[..1]).map_err(Error::RelayIo)?;
     read_rest(&mut reader, &mut length[1..])?;
     let length = u32::from_be_bytes(length);
-    if length > (HEADER_BYTES + MAX_PAYLOAD_BYTES) as u32 {
+    if length > (HEADER_BYTES + ADDRESS_BYTES + MAX_PAYLOAD_BYTES) as u32 {
         return Err(Error::RelayFrameTooLarge);
     }
-    let payload_length = (length as usize).checked_sub(HEADER_BYTES).ok_or(Error::InvalidRelayFrame)?;
+    let mut payload_length = (length as usize).checked_sub(HEADER_BYTES).ok_or(Error::InvalidRelayFrame)?;
 
     let mut header = [0; HEADER_BYTES];
     read_rest(&mut reader, &mut header)?;
-    let [version, kind, route @ ..] = header;
+    let [version, kind] = header;
     if version != VERSION {
         return Err(Error::InvalidRelayFrame);
     }
     let kind = match kind {
         1 => Kind::Registered,
-        2 => Kind::Welcome,
-        3 => Kind::Message,
+        2 | 3 => {
+            payload_length = payload_length.checked_sub(ADDRESS_BYTES).ok_or(Error::InvalidRelayFrame)?;
+            let mut address = [0; ADDRESS_BYTES];
+            read_rest(&mut reader, &mut address)?;
+            let mailbox = MailboxAddress::parse(&address).map_err(|_| Error::InvalidRelayFrame)?;
+            let payload = if kind == 2 { PayloadKind::Welcome } else { PayloadKind::Message };
+            Kind::Payload(payload, mailbox)
+        }
         4 => Kind::Accepted,
         5 => Kind::Disconnected,
         6 => Kind::Invalid,
@@ -90,11 +94,10 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
         11 => Kind::InUse,
         _ => return Err(Error::InvalidRelayFrame),
     };
-    let route = u64::from_be_bytes(route);
-    validate(kind, route, payload_length)?;
+    validate(kind, payload_length)?;
     let mut bytes = vec![0; payload_length];
     read_rest(&mut reader, &mut bytes)?;
-    Ok(Frame { kind, route, bytes })
+    Ok(Frame { kind, bytes })
 }
 
 /// ### Validate and write a frame
@@ -103,7 +106,6 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
 ///
 /// * `writer` - Destination for the encoded frame
 /// * `kind` - Wire frame kind
-/// * `route` - Destination or assigned route, or zero for a control response
 /// * `bytes` - Payload to include in the frame
 ///
 /// #### Errors
@@ -111,19 +113,32 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
 /// * [`Error::RelayFrameTooLarge`] if the payload exceeds the limit
 /// * [`Error::InvalidRelayFrame`] if fields are invalid for the kind
 /// * [`Error::RelayIo`] if writing fails, potentially after a partial frame
-pub(super) fn write(
-    mut writer: impl Write, 
-    kind: Kind, route: u64, 
-    bytes: &[u8]
-) -> Result<()> {
-    validate(kind, route, bytes.len())?;
-    let length = (HEADER_BYTES + bytes.len()) as u32;
-    let mut prefix = [0; 4 + HEADER_BYTES];
-    prefix[..4].copy_from_slice(&length.to_be_bytes());
+pub(super) fn write(mut writer: impl Write, kind: Kind, bytes: &[u8]) -> Result<()> {
+    validate(kind, bytes.len())?;
+    let mut prefix = [0; 4 + HEADER_BYTES + ADDRESS_BYTES];
     prefix[4] = VERSION;
-    prefix[5] = kind as u8;
-    prefix[6..].copy_from_slice(&route.to_be_bytes());
-    writer.write_all(&prefix).map_err(Error::RelayIo)?;
+    prefix[5] = match kind {
+        Kind::Registered => 1,
+        Kind::Payload(PayloadKind::Welcome, _) => 2,
+        Kind::Payload(PayloadKind::Message, _) => 3,
+        Kind::Accepted => 4,
+        Kind::Disconnected => 5,
+        Kind::Invalid => 6,
+        Kind::TooLarge => 7,
+        Kind::Challenge => 8,
+        Kind::Proof => 9,
+        Kind::Rejected => 10,
+        Kind::InUse => 11,
+    };
+    let header = if let Kind::Payload(_, mailbox) = kind {
+        prefix[6..].copy_from_slice(mailbox.as_bytes());
+        HEADER_BYTES + ADDRESS_BYTES
+    } else {
+        HEADER_BYTES
+    };
+    let length = (header + bytes.len()) as u32;
+    prefix[..4].copy_from_slice(&length.to_be_bytes());
+    writer.write_all(&prefix[..4 + header]).map_err(Error::RelayIo)?;
     writer.write_all(bytes).map_err(Error::RelayIo)
 }
 
@@ -131,24 +146,22 @@ pub(super) fn write(
 ///
 /// #### Arguments
 ///
-/// * `kind` - Wire frame kind 
-/// * `route` - Route encoded in the frame
+/// * `kind` - Wire frame kind
 /// * `payload_length` - Payload length in bytes
 ///
 /// #### Errors
 ///
 /// * [`Error::RelayFrameTooLarge`] if the payload exceeds the limit
-/// * [`Error::InvalidRelayFrame`] if the route or payload is invalid for the kind
-fn validate(kind: Kind, route: u64, payload_length: usize) -> Result<()> {
+/// * [`Error::InvalidRelayFrame`] if the payload is invalid for the kind
+fn validate(kind: Kind, payload_length: usize) -> Result<()> {
     if payload_length > MAX_PAYLOAD_BYTES {
         return Err(Error::RelayFrameTooLarge);
     }
     let valid = match kind {
-        Kind::Welcome | Kind::Message => route != 0 && payload_length != 0,
-        Kind::Registered => route != 0 && payload_length == 0,
-        Kind::Challenge => route == 0 && payload_length == 32,
-        Kind::Proof => route == 0 && payload_length == 32 + 64,
-        _ => route == 0 && payload_length == 0,
+        Kind::Payload(..) => payload_length != 0,
+        Kind::Challenge => payload_length == 32,
+        Kind::Proof => payload_length == 32 + 64,
+        _ => payload_length == 0,
     };
     if !valid {
         return Err(Error::InvalidRelayFrame);

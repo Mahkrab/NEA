@@ -9,7 +9,7 @@ use std::{
 use ed25519_dalek::{Signer, SigningKey};
 use vayu::{Result, relay::LocalRelay};
 
-use super::wire_header;
+use super::{wire_header, message_frame};
 
 /// ### Open a connection without answering the challenge
 ///
@@ -24,9 +24,9 @@ pub(super) fn pending_client(relay: &LocalRelay) -> Result<(TcpStream, [u8; 32])
     let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, relay.port()))?;
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
     socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut header = [0; 14];
+    let mut header = [0; 6];
     socket.read_exact(&mut header)?;
-    assert_eq!(header, wire_header(42, 2, 8, 0));
+    assert_eq!(header, wire_header(34, 3, 8));
     let mut challenge = [0; 32];
     socket.read_exact(&mut challenge)?;
     Ok((socket, challenge))
@@ -42,13 +42,22 @@ fn proof(seed: u8, challenge: &[u8; 32]) -> Vec<u8> {
     let key = SigningKey::from_bytes(&[seed; 32]);
     let address = key.verifying_key().to_bytes();
     let message = [b"Vayu mailbox login v1\0".as_slice(), &address, challenge].concat();
-    let mut frame = wire_header(106, 2, 9, 0).to_vec();
+    let mut frame = wire_header(98, 3, 9).to_vec();
     frame.extend(address);
     frame.extend(key.sign(&message).to_bytes());
     frame
 }
 
-/// ### Register a fixture mailbox and read its temporary route
+/// ### Derive the address of a deterministic test mailbox
+///
+/// #### Arguments
+///
+/// * `seed` - Repeated byte used to construct the test key
+pub(super) fn address(seed: u8) -> [u8; 32] {
+    SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes()
+}
+
+/// ### Register a fixture mailbox and return its public address
 ///
 /// #### Arguments
 ///
@@ -58,15 +67,13 @@ fn proof(seed: u8, challenge: &[u8; 32]) -> Vec<u8> {
 /// #### Errors
 ///
 /// * [`vayu::Error::Io`] if the socket exchange fails
-pub(super) fn raw_client(relay: &LocalRelay, seed: u8) -> Result<(TcpStream, u64)> {
+pub(super) fn raw_client(relay: &LocalRelay, seed: u8) -> Result<(TcpStream, [u8; 32])> {
     let (mut socket, challenge) = pending_client(relay)?;
     socket.write_all(&proof(seed, &challenge))?;
-    let mut registration = [0; 14];
+    let mut registration = [0; 6];
     socket.read_exact(&mut registration)?;
-    let route = u64::from_be_bytes(registration[6..].try_into().unwrap());
-    assert_ne!(route, 0);
-    assert_eq!(registration, wire_header(10, 2, 1, route));
-    Ok((socket, route))
+    assert_eq!(registration, wire_header(2, 3, 1));
+    Ok((socket, address(seed)))
 }
 
 /// ### Check that a rejected socket cannot try a second proof
@@ -79,9 +86,9 @@ pub(super) fn raw_client(relay: &LocalRelay, seed: u8) -> Result<(TcpStream, u64
 ///
 /// * [`vayu::Error::Io`] if reading the rejection or close fails
 fn rejected(mut socket: TcpStream) -> Result<()> {
-    let mut response = [0; 14];
+    let mut response = [0; 6];
     socket.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(10, 2, 10, 0));
+    assert_eq!(response, wire_header(2, 3, 10));
     assert_eq!(socket.read(&mut [0])?, 0);
     Ok(())
 }
@@ -93,7 +100,7 @@ fn proof_is_bound_to_one_connection() -> Result<()> {
     let (mut owner, challenge) = pending_client(&relay)?;
     let captured = proof(1, &challenge);
     owner.write_all(&captured)?;
-    let mut registration = [0; 14];
+    let mut registration = [0; 6];
     owner.read_exact(&mut registration)?;
     assert_eq!(registration[5], 1);
     owner.shutdown(Shutdown::Write)?;
@@ -113,11 +120,11 @@ fn rejects_false_claims() -> Result<()> {
     let relay = LocalRelay::start()?;
     let (mut impostor, challenge) = pending_client(&relay)?;
     let mut forged = proof(2, &challenge);
-    forged[14..46].copy_from_slice(SigningKey::from_bytes(&[1; 32]).verifying_key().as_bytes());
+    forged[6..38].copy_from_slice(&address(1));
     impostor.write_all(&forged)?;
     rejected(impostor)?;
 
-    for header in [wire_header(105, 2, 9, 0), wire_header(106, 2, 9, 1), wire_header(106, 1, 9, 0)] {
+    for header in [wire_header(97, 3, 9), wire_header(99, 3, 9), wire_header(98, 2, 9)] {
         let (mut malformed, _) = pending_client(&relay)?;
         malformed.write_all(&header)?;
         rejected(malformed)?;
@@ -131,17 +138,13 @@ fn rejects_false_claims() -> Result<()> {
 fn pending_client_cannot_send_or_receive() -> Result<()> {
     let relay = LocalRelay::start()?;
     let (mut pending, _) = pending_client(&relay)?;
-    let (mut owner, route) = raw_client(&relay, 1)?;
-    // The first accepted socket has the first reserved route on a fresh relay.
-    let mut message = wire_header(11, 2, 3, 1).to_vec();
-    message.push(42);
-    owner.write_all(&message)?;
-    let mut response = [0; 14];
+    let (mut owner, mailbox) = raw_client(&relay, 1)?;
+    owner.write_all(&message_frame(address(2), &[42]))?;
+    let mut response = [0; 6];
     owner.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(10, 2, 5, 0));
+    assert_eq!(response, wire_header(2, 3, 5));
 
-    message[..14].copy_from_slice(&wire_header(11, 2, 3, route));
-    pending.write_all(&message)?;
+    pending.write_all(&message_frame(mailbox, &[42]))?;
     rejected(pending)?;
     Ok(())
 }
@@ -156,7 +159,7 @@ fn incomplete_login_expires() -> Result<()> {
     Ok(())
 }
 
-/// ### Refuse a relay that assigns a route before asking for a proof
+/// ### Refuse a relay that confirms registration before asking for a proof
 #[cfg(feature = "sqlcipher")]
 #[test]
 fn client_requires_a_challenge() -> Result<()> {
@@ -169,7 +172,7 @@ fn client_requires_a_challenge() -> Result<()> {
     let port = listener.local_addr()?.port();
     let relay = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket.write_all(&wire_header(10, 2, 1, 1)).unwrap();
+        socket.write_all(&wire_header(2, 3, 1)).unwrap();
     });
     assert!(matches!(RelayConnection::connect(port, &profile), Err(Error::InvalidRelayFrame)));
     relay.join().unwrap();

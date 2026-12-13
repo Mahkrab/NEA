@@ -1,4 +1,4 @@
-//! One challenge and one proof per socket, before the relay publishes a route.
+//! One challenge and one proof per socket, before the relay accepts messages.
 
 use std::{
     io::{self, Read},
@@ -14,11 +14,11 @@ use crate::{
     profile::{Profile, MailboxAddress},
 };
 use super::{
-    IO_TIMEOUT, Route,
+    IO_TIMEOUT,
     frame::{self, Kind},
 };
 
-/// ### Answer the relay's challenge and wait for an authenticated route
+/// ### Answer the relay's challenge and wait for registration
 ///
 /// #### Arguments
 ///
@@ -30,7 +30,7 @@ use super::{
 /// * [`Error::RelayAuthenticationFailed`] or [`Error::MailboxInUse`] if the relay refuses registration
 /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if signing fails
 /// * [`Error::RelayIo`], [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] for a failed exchange
-pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<Route> {
+pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<()> {
     let mut reader = LoginReader { socket, deadline: Instant::now() + IO_TIMEOUT };
     let request = frame::read(&mut reader)?;
     if !matches!(request.kind, Kind::Challenge) {
@@ -39,11 +39,11 @@ pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<Route> {
     let challenge = request.bytes.as_slice().try_into().map_err(|_| Error::InvalidRelayFrame)?;
     let signature = profile.sign_login(challenge)?;
     let proof = [profile.mailbox_address().as_bytes().as_slice(), &signature].concat();
-    frame::write(socket, Kind::Proof, 0, &proof)?;
+    frame::write(socket, Kind::Proof, &proof)?;
 
     let response = frame::read(&mut reader)?;
     match response.kind {
-        Kind::Registered => Ok(Route(response.route)),
+        Kind::Registered => Ok(()),
         Kind::Rejected => Err(Error::RelayAuthenticationFailed),
         Kind::InUse => Err(Error::MailboxInUse),
         _ => Err(Error::InvalidRelayFrame),
@@ -56,7 +56,7 @@ pub(super) fn register(socket: &TcpStream, profile: &Profile) -> Result<Route> {
 ///
 /// #### Arguments
 ///
-/// * `socket` - Accepted socket with no public route yet
+/// * `socket` - Accepted socket awaiting authentication
 ///
 /// #### Errors
 ///
@@ -68,7 +68,7 @@ pub(super) fn authenticate(socket: &TcpStream) -> Result<MailboxAddress> {
         .random_array()
         .map_err(|error| Error::openmls("generate a mailbox challenge", error))?;
     let deadline = Instant::now() + IO_TIMEOUT;
-    frame::write(socket, Kind::Challenge, 0, &challenge)?;
+    frame::write(socket, Kind::Challenge, &challenge)?;
     let proof = frame::read(LoginReader { socket, deadline })?;
     if !matches!(proof.kind, Kind::Proof) || Instant::now() >= deadline {
         return Err(Error::RelayAuthenticationFailed);

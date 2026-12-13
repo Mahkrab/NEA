@@ -310,19 +310,21 @@ mod terminal {
         assert!(saved.contact_mailbox("Watson").unwrap() == Some(expected));
         drop(saved);
 
-        let mut decoded = URL_SAFE_NO_PAD.decode(watson_invite.strip_prefix("vayu1:").unwrap()).unwrap();
+        let mut decoded = URL_SAFE_NO_PAD.decode(watson_invite.strip_prefix("vayu2:").unwrap()).unwrap();
         decoded[8] ^= 1;
-        bell.add("Watson", &format!("vayu1:{}", URL_SAFE_NO_PAD.encode(&decoded)));
+        bell.add("Watson", &format!("vayu2:{}", URL_SAFE_NO_PAD.encode(&decoded)));
         bell.until("Invitation identity does not match its signed key package");
-        decoded[8] ^= 1;
-        decoded[..8].copy_from_slice(&u64::MAX.to_be_bytes());
-        bell.add("Watson", &format!("vayu1:{}", URL_SAFE_NO_PAD.encode(&decoded)));
-        bell.until("Contact already verified.");
+
+        // An offline Welcome must leave Bell free to retry the same package.
+        watson.line("/quit");
+        watson.exit(true);
         bell.line("/chat");
         bell.until("The recipient is unavailable on the relay");
-
-        bell.add("Watson", &watson_invite);
-        bell.until("Contact already verified.");
+        let mut watson = Terminal::client(&watson_path, &port);
+        watson.hidden("Profile passphrase: ", PASSPHRASE);
+        watson.until("Connected to local relay.");
+        watson.add("Bell", &bell_invite);
+        watson.until("Contact already verified.");
         bell.line("/chat");
         bell.until("Relay accepted the conversation invitation. Recipient confirmation is unavailable.");
         watson.until("Conversation with Bell ready.");
@@ -335,6 +337,8 @@ mod terminal {
 
         bell.line("/quit");
         bell.exit(true);
+        watson.line("While offline");
+        watson.until("The recipient is unavailable on the relay");
         let mut incorrect = Terminal::client(&bell_path, &port);
         incorrect.hidden("Profile passphrase: ", "deliberately wrong");
         let rejected = incorrect.until("Could not unlock the profile. Check its passphrase and file");
@@ -344,17 +348,16 @@ mod terminal {
         let mut bell = Terminal::client(&bell_path, &port);
         bell.hidden("Profile passphrase: ", PASSPHRASE);
         assert!(!bell.until("Saved conversation with Watson.").contains(PASSPHRASE));
-        let (fresh_bell, reopened_fingerprint) = bell.share();
-        assert_eq!(bell_fingerprint, reopened_fingerprint);
-        watson.add("Bell", &fresh_bell);
-        watson.until("Contact already verified.");
-        let (fresh_watson, _) = watson.share();
-        bell.add("Watson", &fresh_watson);
+        // Watson still has Bell selected. Only the restarted client needs to reselect.
+        bell.add("Watson", &watson_invite);
         bell.until("Contact already verified.");
         watson.line("Still here.");
-        bell.until("Watson: Still here.");
+        let received = bell.until("Watson: Still here.");
+        assert!(!received.contains("Watson: While offline"));
         bell.line("/send /hello again");
         watson.until("Bell: /hello again");
+        let (_, reopened_fingerprint) = bell.share();
+        assert_eq!(bell_fingerprint, reopened_fingerprint);
 
         relay.child.kill().unwrap();
         bell.until("Relay connection lost.");
@@ -379,12 +382,12 @@ mod terminal {
         // Use the client API on Bell's side so the test can change one byte before submission.
         let mut bell = Profile::create(&directory.path().join("bell"), PASSPHRASE)?;
         let mut connection = RelayConnection::connect(port.parse().unwrap(), &bell)?;
-        let token = Invitation::share(&mut bell, connection.route())?;
+        let token = Invitation::share(&mut bell)?;
         watson.verify("Bell", &token, &fingerprint(&bell.contact_key()?)?);
         let peer = Invitation::parse(&watson.share().0)?;
         bell.verify_contact("Watson", peer.public_key())?;
         let welcome = bell.invite("Watson", peer.key_package())?;
-        connection.submit(peer.route(), PayloadKind::Welcome, &welcome)?;
+        connection.submit(peer.mailbox_address(), PayloadKind::Welcome, &welcome)?;
         assert_eq!(connection.next_event()?, RelayEvent::Accepted);
         watson.until("Conversation with Bell ready.");
         watson.until("> ");
@@ -393,14 +396,14 @@ mod terminal {
         let original = bell.encrypt(text)?;
         let mut altered = original.clone();
         *altered.last_mut().unwrap() ^= 1;
-        connection.submit(peer.route(), PayloadKind::Message, &altered)?;
+        connection.submit(peer.mailbox_address(), PayloadKind::Message, &altered)?;
         assert_eq!(connection.next_event()?, RelayEvent::Accepted);
         let output = watson.until("> ");
         assert!(output.contains("Incoming payload rejected:"));
         assert!(!output.contains(text));
         assert!(!output.contains("Bell: "));
 
-        connection.submit(peer.route(), PayloadKind::Message, &original)?;
+        connection.submit(peer.mailbox_address(), PayloadKind::Message, &original)?;
         assert_eq!(connection.next_event()?, RelayEvent::Accepted);
         watson.until(&format!("Bell: {text}"));
         Ok(())
@@ -428,7 +431,7 @@ mod terminal {
         bell.until("Relay accepted for forwarding.");
         watson.until("Bell: Before the change");
 
-        // Neither cancelling nor mistyping the fingerprint should unblock the old route.
+        // Neither cancelling nor mistyping the fingerprint should unblock the old mailbox.
         for (answer, outcome) in [("", "Cancelled."), (watson_fingerprint.as_str(), "Fingerprint mismatch.")] {
             bell.add("Watson", &new_invite);
             bell.until("Warning: Contact key has changed and needs verification");

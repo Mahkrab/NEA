@@ -69,7 +69,7 @@ pub enum Error {
     InvalidRelayFrame,
     /// The declared or outgoing payload exceeds the relay limit.
     RelayFrameTooLarge,
-    /// The recipient route is absent or its socket could not be written to.
+    /// The mailbox owner is offline or the relay could not write to their socket.
     RelayRecipientDisconnected,
     /// The filesystem operation failed.
     Io(io::Error),
