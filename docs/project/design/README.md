@@ -21,11 +21,11 @@ flowchart LR
         recipientKeys["Private keys stay here"] --> decrypt
     end
     encrypt -->|"Encrypted envelope"| route
-    route -->|"Online delivery"| decrypt
+    queue -->|"Online delivery"| decrypt
     queue -->|"Collect on reconnect"| decrypt
 ```
 
-The relay sees the destination and the encrypted bytes. It works out the [message identifier](/docs/project/design/README.md#confirming-receipt) from those bytes and keeps track of expiry itself. Private keys and readable messages stay on the clients.
+The relay sees both mailbox addresses and the encrypted bytes. It works out the [message identifier](/docs/project/design/README.md#confirming-receipt) from those bytes and keeps track of expiry itself. Private keys and readable messages stay on the clients.
 
 Clients create their keys locally. I save each verified contact's [mailbox address](/docs/project/design/README.md#mailbox-addresses) alongside their local name. The relay uses that address to find the contact’s current connection.
 
@@ -89,9 +89,9 @@ This check assumes I started the intended local relay. It proves control of a ma
 
 Each client uses a default profile directory unless I choose another with `--profile`. Keys, contacts and conversation state go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. The client requires SQLCipher and asks for the passphrase through the terminal.
 
-The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. The relay keeps its queue in memory. Restarting it clears the queue.
+The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. The relay keeps its queue in memory. Restarting it clears the queue and any signed receipts it has kept for senders.
 
-The encrypted database holds the mailbox key pair. Opening an older profile upgrades it from version 1 to version 2 in one transaction. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
+The encrypted database holds the mailbox key pair. Opening a version 1 or 2 profile upgrades it to version 3 in one transaction. This adds space for [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
@@ -143,7 +143,7 @@ When I reopen Watson's profile, Vayu proves ownership of his mailbox to the rela
 
 I only need the single-use key package to start a conversation. Once both clients have joined, their profiles hold the MLS state they need to continue. If Bell sent a message while Watson was offline, it appears in the terminal automatically. Bell can already have closed Vayu by then.
 
-If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes the local conversation but keeps the verified contacts.
+If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes the local conversation, its pending messages and its record of received identifiers. I keep the verified contacts.
 
 ### Contact invitation and local message envelope
 
@@ -153,14 +153,14 @@ I take the mailbox address from the signed package. If I paste an older `vayu1:`
 
 Each `/share` produces a fresh single-use package with the same mailbox address. The private package material stays in the protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
-I use version 5 of the local relay protocol so both ends understand signed receipts. Both ends check the version during login. The invitation format stays the same.
+I use version 6 of the local relay protocol so the relay can pass signed receipts back to the sender. The clients and relay check the version during login. The invitation format stays the same.
 
 | Field | Size | Purpose |
 | --- | --- | --- |
 | Length | 4 bytes | Number of bytes that follow, in big-endian order |
 | Version and type | 1 byte each | Identify the protocol and how to read the frame |
 | Destination | 32 bytes | Only present on a Welcome or an encrypted message |
-| Payload | Depends on the type | Login data, an MLS payload up to 64 KiB, a 96-byte receipt or an empty status response |
+| Payload | Depends on the type | Login data, an MLS payload up to 64 KiB, a 96-byte receipt, a 160-byte confirmation or an empty status response |
 
 The relay checks the length and header before allocating space for the payload. The address is visible to the relay and sits outside the data authenticated by MLS.
 
@@ -189,9 +189,9 @@ The relay can see which mailboxes are communicating, when they send data and how
 
 ### Sending and receiving
 
-Each time Bell sends a message, Vayu checks that Watson is still verified, reads his saved mailbox address and checks that he's the contact in the active conversation. It asks OpenMLS to encrypt the text and sends the resulting bytes with Watson's address.
+Each time Bell sends a message, Vayu checks that Watson is still verified, reads his saved mailbox address and checks that he's the contact in the active conversation. It asks OpenMLS to encrypt the text and saves the resulting bytes in Bell's profile before sending them.
 
-The relay looks up the address for every Welcome and message. If Watson is connected, it forwards the bytes to the socket where he proved ownership. If he's offline, the relay can [queue a message](/docs/project/design/README.md#offline-delivery) from an existing chat. I still need both clients online for `/chat` so Watson can join straight away.
+I still need both clients online for `/chat` so Watson can join straight away. Once they have a chat, the relay [queues each message](/docs/project/design/README.md#offline-delivery) before trying to forward it. Even when Watson is online, he could lose his connection just as the relay writes to his socket.
 
 The receiving client checks the destination matches its own mailbox and the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. The relay tells Bell whether it wrote to Watson’s socket or put the message in the queue. Neither reply tells Bell that Watson’s client processed the message.
 
@@ -224,11 +224,11 @@ The protected profile needs the identity signing key, verified contact keys, pri
 
 ## Offline delivery
 
-If Watson closes Vayu after starting a chat, Bell can still send him a message. I keep the encrypted bytes, their identifier, Watson's mailbox address and the time the relay accepted them. The relay uses the frame type to decide what to queue. Only Watson's client can check whether the contents belong to their chat.
+If Watson closes Vayu after starting a chat, Bell can still send him a message. The relay keeps the encrypted bytes, their identifier, both mailbox addresses and the time it accepted the message. It needs Bell's address to return the receipt. The relay uses the frame type to decide what to queue. Only Watson's client can check whether the contents belong to their chat.
 
 I chose **14 days** so Watson can be away for up to two weeks. I use the relay's own clock to measure elapsed time. As every message has the same lifetime, the oldest one expires first. The relay checks for expired messages before adding or collecting them and once a second while idle.
 
-I allow **64 messages per mailbox**. At 64 KiB per frame, one destination can take up to 4 MiB. Across the relay I allow **1,024 messages or 16 MiB of payloads**, whichever fills up first. That leaves room for other mailboxes and puts a limit on the number of small messages I have to check. These are starting limits for the local relay. Anyone with a valid login and Watson's address could still fill his allowance.
+I allow **64 unconfirmed messages per mailbox**, including live messages. At 64 KiB per frame, one destination can take up to 4 MiB. Across the relay I allow **1,024 messages or 16 MiB of payloads**, whichever fills up first. That leaves room for other mailboxes and puts a limit on the number of small messages I have to check. These are starting limits for the local relay. Anyone with a valid login and Watson's address could still fill his allowance.
 
 ### Collecting messages on reconnect
 
@@ -236,7 +236,7 @@ Watson already has to prove which mailbox he owns when he logs in. I use that ad
 
 I want a message Bell sends just as Watson reconnects to arrive after the ones he sent earlier. The relay registers Watson and selects his messages together. It then sends the login confirmation followed by the waiting messages, oldest first. Only Watson's connection has to wait for those writes. I check the time again before sending each message in case it expired while the relay was busy sending the previous one.
 
-Watson's client checks each message with OpenMLS in the same way as a live message. If Watson disconnects halfway through, the relay still has the messages he hasn't confirmed.
+Watson's client checks each new message with OpenMLS in the same way as a live message. If Watson disconnects halfway through, the relay still has the messages he hasn't confirmed.
 
 ### Confirming receipt
 
@@ -251,7 +251,7 @@ sequenceDiagram
     participant A as Sender
     participant R as Relay
     participant B as Recipient
-    A->>A: Encrypt the message
+    A->>A: Encrypt and save the message
     A->>R: Submit encrypted envelope
     R->>R: Hash the ciphertext and queue it for B
     R-->>A: Confirm queue acceptance
@@ -261,6 +261,19 @@ sequenceDiagram
     B->>B: Verify, decrypt and save the updated conversation
     B->>R: Sign and return the message identifier
     R->>R: Check the signature and remove the matching copy
+    R-->>A: Return signed receipt, address and login challenge
+    A->>A: Verify signature and match to a pending message
 ```
 
-I still rely on Watson's client to sign only after processing the message. The signature proves control of the mailbox key. It can't tell me whether Watson read the text. For now the receipt stops at the relay. I still need to tell Bell when Watson's client has confirmed receipt and handle a lost receipt without displaying the message twice.
+Bell's client uses Watson's address and the original login challenge to check the signature itself. It matches the address and message identifier against the ones it saved before sending. Bell first sees `Message #1 awaiting receipt.` and only after those checks does he see `Message #1: recipient confirmed receipt.` I still rely on Watson's client to sign only after processing the message. I can't tell whether Watson read it.
+
+### Retrying a message
+
+If Bell loses his connection, I want him to be able to reopen Vayu without having to guess which messages to type again. I save up to 64 unconfirmed messages in his encrypted profile. I store the original encrypted bytes and the updated MLS state together so I can retry without encrypting the text a second time. Vayu retries them in order when the verified chat reopens. I can also use `/retry` while it's open.
+
+There are two places a receipt can go missing.
+
+- **On the way to the relay.** Watson's client saves the identifier and the updated conversation in one transaction. If the same bytes arrive again, it signs another receipt and skips displaying the text.
+- **On the way back to Bell.** The relay keeps the latest 1,024 signed confirmations in memory for up to 14 days. When Bell retries, it can return the saved proof even if Watson has since gone offline. Both addresses and the identifier must match. If the proof is gone, the relay tries delivery again.
+
+I use each client's own clock to remove pending messages and received identifiers once they're 14 days old. I check when opening the profile and when handling deliveries. That limits how long I can recover a missed receipt. It doesn't guarantee secure deletion.

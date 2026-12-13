@@ -14,7 +14,7 @@ pub(super) const RECEIPT_BYTES: usize = 32 + 64;
 /// The mailbox is checked separately. Reusing the same ciphertext preserves
 /// the identifier without trusting a label supplied by the sender or relay.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct MessageId([u8; 32]);
+pub(crate) struct MessageId(pub(crate) [u8; 32]);
 
 impl MessageId {
     /// ### Identify the exact bytes authenticated by the recipient
@@ -22,7 +22,7 @@ impl MessageId {
     /// #### Arguments
     ///
     /// * `ciphertext` - Encoded MLS application message, excluding relay framing
-    pub(super) fn from_ciphertext(ciphertext: &[u8]) -> Self {
+    pub(crate) fn from_ciphertext(ciphertext: &[u8]) -> Self {
         Self(Sha256::digest(ciphertext).into())
     }
 }
@@ -39,6 +39,8 @@ pub struct Receipt<'a> {
 impl Profile {
     /// ### Prepare a receipt only after committing the new MLS state
     ///
+    /// A previously processed ciphertext returns a fresh receipt and no display text.
+    ///
     /// #### Arguments
     ///
     /// * `ciphertext` - Original MLS application bytes delivered by the relay
@@ -47,9 +49,10 @@ impl Profile {
     ///
     /// * Any [`Profile::receive`] failure, including authentication or commit failure,
     ///   returns neither the message text nor a receipt
-    pub fn receive_with_receipt(&mut self, ciphertext: &[u8]) -> Result<(String, Receipt<'_>)> {
-        let text = self.receive(ciphertext)?;
-        Ok((text, Receipt { profile: self, id: MessageId::from_ciphertext(ciphertext) }))
+    pub fn receive_with_receipt(&mut self, ciphertext: &[u8]) -> Result<(Option<String>, Receipt<'_>)> {
+        let id = MessageId::from_ciphertext(ciphertext);
+        let text = self.receive_once(id, ciphertext)?;
+        Ok((text, Receipt { profile: self, id }))
     }
 }
 

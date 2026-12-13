@@ -26,7 +26,7 @@ fn collect(relay: &LocalRelay, expected: &[u8]) -> Result<(TcpStream, [u8; 32])>
     stream.write_all(&login::proof(2, &challenge))?;
     let mut bytes = vec![0; 6 + expected.len()];
     stream.read_exact(&mut bytes)?;
-    assert_eq!(&bytes[..6], wire_header(2, 5, 1));
+    assert_eq!(&bytes[..6], wire_header(2, 6, 1));
     assert_eq!(&bytes[6..], expected);
     Ok((stream, challenge))
 }
@@ -42,7 +42,7 @@ fn receipt(seed: u8, challenge: &[u8; 32], payload: &[u8]) -> Vec<u8> {
     let key = SigningKey::from_bytes(&[seed; 32]);
     let id = Sha256::digest(payload);
     let signed = [b"Vayu mailbox receipt v1\0".as_slice(), &login::address(seed), challenge, &id].concat();
-    let mut frame = wire_header(98, 5, 14).to_vec();
+    let mut frame = wire_header(98, 6, 14).to_vec();
     frame.extend(id);
     frame.extend(key.sign(&signed).to_bytes());
     frame
@@ -77,15 +77,15 @@ fn only_current_owner_can_confirm_one_message() -> Result<()> {
     sender.write_all(&both)?;
     let mut replies = [0; 12];
     sender.read_exact(&mut replies)?;
-    assert_eq!(replies, [wire_header(2, 5, 12); 2].concat().as_slice());
+    assert_eq!(replies, [wire_header(2, 6, 12); 2].concat().as_slice());
 
     // A different owner can sign the same identifier for their own mailbox only.
     let (mut other, challenge) = login::pending_client(&relay)?;
     other.write_all(&login::proof(3, &challenge))?;
     other.write_all(&receipt(3, &challenge, b"first"))?;
-    finish(other, &wire_header(2, 5, 1))?;
+    finish(other, &wire_header(2, 6, 1))?;
 
-    let invalid = wire_header(2, 5, 6);
+    let invalid = wire_header(2, 6, 6);
     let (mut owner, challenge) = collect(&relay, &both)?;
     let old = receipt(2, &challenge, b"first");
     let mut changed = old.clone();

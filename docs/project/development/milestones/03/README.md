@@ -70,3 +70,26 @@ I also [blocked a database commit](/Vayu/tests/unit/profile.rs). The client retu
 In the [relay tests](/Vayu/tests/relay/receipts.rs) I tried confirming a message from another mailbox, changing the identifier and reusing a receipt from an earlier login. Both messages stayed in the queue. When I sent a valid receipt for the first message twice, the second message was still waiting.
 
 Bell still only sees whether the relay accepted his message. Next I'll work on getting the confirmation back to him and handling a lost receipt.
+
+## Phase 4: retrying a message and confirming delivery
+
+If Bell loses his connection after sending “Hello”, he can't tell whether Watson received it. Typing “Hello” again would give Watson two messages if the first one got through.
+
+I saved the [original encrypted message](/Vayu/src/profile/delivery.rs) in Bell's profile so Vayu can retry it when he reopens the chat. I also kept a copy on the relay until receipt or expiry, even when Watson was online. This means a full mailbox can now refuse a live message too.
+
+I changed [Watson's client](/Vayu/src/cli/session.rs) so it can send another receipt without printing the same message twice.
+
+```rust
+let (text, receipt) = self.profile.receive_with_receipt(bytes)?;
+if let Some(text) = text {
+    println!("{}: {}", display(&name), display(&text));
+}
+```
+
+### What I checked
+
+In the [restart test](/Vayu/tests/terminal/resume.rs) I stopped after Watson's client had processed the message but before it sent the receipt. I restarted the relay and reopened both profiles. Bell saw `Message #1: recipient confirmed receipt.` Watson's terminal stayed quiet. When I deliberately sent the same words again, they appeared once and Bell got a receipt for message #2.
+
+I also closed Bell's client before Watson collected a message. By the time Bell came back, Watson was offline again. The [relay](/Vayu/src/relay/confirmations.rs) returned the signed receipt it had kept. Running `/retry` then gave me `No messages awaiting confirmation.`
+
+Next I'll check the whole exchange against [objectives O06 to O10](/docs/project/analysis/README.md#objectives-and-success-criteria).

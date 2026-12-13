@@ -1,4 +1,4 @@
-//! Loopback transport for forwarding MLS bytes and queueing offline messages.
+//! Loopback transport for forwarding MLS bytes and tracking signed receipts.
 //!
 //! The relay resolves each mailbox at submission time. The address and frame
 //! kind are transport metadata. The receiving profile still checks the MLS
@@ -8,6 +8,7 @@
 #[path = "../tests/unit/relay.rs"]
 mod tests;
 
+mod confirmations;
 mod frame;
 mod login;
 mod queue;
@@ -25,7 +26,9 @@ use crate::{
 };
 use frame::Kind;
 
+pub(crate) use receipt::MessageId;
 pub use receipt::Receipt;
+pub use confirmations::Confirmation;
 pub use queue::MAILBOX_LIMIT;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
@@ -45,10 +48,12 @@ pub enum PayloadKind {
 /// ### Event read from a relay connection
 #[derive(Debug, PartialEq, Eq)]
 pub enum RelayEvent {
-    /// The relay accepted a submission for forwarding to the recipient socket.
+    /// The relay forwarded this submission or already holds its receipt.
     Accepted,
-    /// The relay stored the message in memory for an offline mailbox.
+    /// The relay retained the message because live forwarding was unavailable.
     Queued,
+    /// A signed receipt to match against the sender’s pending messages.
+    Confirmed(Confirmation),
     /// A waiting or live payload addressed to this connection.
     Delivery {
         /// Unauthenticated dispatch hint. The profile checks the actual MLS type.
@@ -108,7 +113,7 @@ impl RelayConnection {
         Ok((RelaySender(self), reader))
     }
 
-    /// ### Submit a payload for forwarding or offline queueing
+    /// ### Submit a payload for forwarding or queueing
     ///
     /// Read the relay response with [`Self::next_event`]. Deliveries from other
     /// peers may arrive before that response. Responses follow submission order.
@@ -148,7 +153,7 @@ impl RelayConnection {
 
     /// ### Read a relay response or an incoming payload
     ///
-    /// [`RelayEvent::Accepted`] confirms a socket write and [`RelayEvent::Queued`]
+    /// [`RelayEvent::Accepted`] confirms forwarding or an earlier receipt and [`RelayEvent::Queued`]
     /// confirms storage in memory. Neither confirms that the recipient processed it.
     ///
     /// #### Errors
@@ -216,13 +221,14 @@ impl RelayReader {
 ///
 /// * Frame errors or `Error::RelayIo` if the protocol cannot continue
 /// * `Error::RelayRecipientDisconnected` if the recipient is unavailable
-/// * `Error::RelayQueueFull` if the message did not fit in the offline queue
+/// * `Error::RelayQueueFull` if the message did not fit in the queue
 fn next_event(stream: &TcpStream, mailbox: MailboxAddress) -> Result<RelayEvent> {
     let result = frame::read(stream).and_then(|frame| match frame.kind {
         Kind::Payload(kind, destination) if destination == mailbox => {
             Ok(RelayEvent::Delivery { kind, bytes: frame.bytes })
         }
         Kind::Accepted => Ok(RelayEvent::Accepted),
+        Kind::Confirmed => Confirmation::verify(&frame.bytes).map(RelayEvent::Confirmed),
         Kind::Queued => Ok(RelayEvent::Queued),
         Kind::QueueFull => Err(Error::RelayQueueFull),
         Kind::Disconnected => Err(Error::RelayRecipientDisconnected),

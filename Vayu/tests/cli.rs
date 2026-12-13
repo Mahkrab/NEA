@@ -333,7 +333,7 @@ mod terminal {
         watson.until("Conversation with Bell ready.");
 
         bell.line("Tea is ready ☕");
-        bell.until("Relay accepted for forwarding. Recipient confirmation is unavailable.");
+        bell.until("Relay accepted for forwarding. Message #1 awaiting receipt.");
         watson.until("Bell: Tea is ready ☕");
         watson.line("On my way.");
         bell.until("Watson: On my way.");
@@ -341,7 +341,7 @@ mod terminal {
         bell.line("/quit");
         bell.exit(true);
         watson.line("While offline");
-        watson.until("Relay queued the message in memory. Recipient confirmation is unavailable.");
+        watson.until("Relay queued the message in memory. Message #");
         let mut incorrect = Terminal::client(&bell_path, &port);
         incorrect.hidden("Profile passphrase: ", "deliberately wrong");
         let rejected = incorrect.until("Could not unlock the profile. Check its passphrase and file");

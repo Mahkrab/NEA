@@ -14,7 +14,7 @@ use std::{
 use vayu::{
     Error, Result as VayuResult,
     invitation::Invitation,
-    profile::{Profile, ContactStatus, fingerprint},
+    profile::{Profile, ContactStatus, MailboxAddress, fingerprint},
     relay::{MAILBOX_LIMIT, PayloadKind, RelayConnection},
 };
 
@@ -28,6 +28,7 @@ use super::{
 const HELP: &str = "/share       Generate a fresh invitation and show my fingerprint.
 /add NAME    Paste their invitation and verify their fingerprint if needed.
 /chat        Start a conversation with the selected contact.
+/retry       Retry unconfirmed messages in this chat.
 /reset       Ask to remove the local conversation and keep contacts.
 /help        Show these commands.
 /quit        Close the client.
@@ -38,7 +39,8 @@ Type a message on its own line. Use /send TEXT for text beginning with a slash.
 Unlocking your profile resumes your saved chat when the contact has a verified mailbox.
 Both clients must be online to start a chat. The relay can queue messages in memory
 for up to 14 days. Reconnecting collects them automatically. Stopping the relay clears the queue.
-Your client sends a receipt to the relay after it accepts a message.";
+Reopening a chat retries unconfirmed messages. A receipt confirms the other client
+accepted the message. It cannot tell you whether the person has read it.";
 
 /// ### Maximum UTF-8 message length in bytes
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
@@ -83,9 +85,9 @@ struct Session {
 ///
 /// * Terminal, profile or relay errors end the session
 pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
-    // Leave room for a full mailbox alongside normal events. An immediate reply
-    // may have to wait for the reader to pass all queued messages to this channel.
-    let (events, input) = mpsc::sync_channel(MAILBOX_LIMIT + 32);
+    // A reconnect can bring a full mailbox and a receipt for every retry before
+    // the session starts handling events. Keep room for both and normal input.
+    let (events, input) = mpsc::sync_channel(2 * MAILBOX_LIMIT + 32);
     let link = Link::start(connection, events.clone()).map_err(CliError::RelayLost)?;
     thread::Builder::new().name("vayu-input".into()).spawn(move || {
         loop {
@@ -100,7 +102,13 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
 
     let mut session = Session { profile, peer: None, prompt: Prompt::Command, link };
     println!("Connected to local relay. Type /help for commands.");
-    session.resume()?;
+    if let Err(error) = session.resume() {
+        if session.link.failed() {
+            println!("Retry interrupted. Unconfirmed messages remain in the profile.");
+            return Err(CliError::RelayLost(error));
+        }
+        return Err(error.into());
+    }
     loop {
         print!("{}", session.prompt.label());
         io::stdout().flush()?;
@@ -123,6 +131,11 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
                     println!("Incoming payload rejected: {error}");
                 }
             }
+            Ok(Event::Confirmed(proof)) => {
+                if let Some(number) = session.profile.confirm_delivery(proof)? {
+                    println!("\nMessage #{number}: recipient confirmed receipt.");
+                }
+            }
             Ok(Event::RelayLost(error)) => {
                 println!();
                 return Err(CliError::RelayLost(error));
@@ -141,12 +154,16 @@ impl Session {
     /// #### Errors
     ///
     /// * [`Error::Database`] if the conversation or contact cannot be read
+    /// * Transport failures interrupt retries and leave the outbox intact
     fn resume(&mut self) -> VayuResult<()> {
         let Some(name) = self.profile.conversation_contact()? else { return Ok(()) };
         let contact = display(&name);
         let peer = Peer::Saved(name);
         match peer.destination(&self.profile) {
-            Ok(_) => println!("Resumed conversation with {contact}."),
+            Ok((_, mailbox)) => {
+                println!("Resumed conversation with {contact}.");
+                self.retry(mailbox)?;
+            }
             Err(Error::InvalidMailboxAddress) => {
                 println!("Saved conversation with {contact} paused. No usable mailbox address.");
                 println!("Use /add {contact} with a fresh invitation before sending.");
@@ -192,6 +209,13 @@ impl Session {
                 "/help" => println!("{HELP}"),
                 "/share" => self.share()?,
                 "/chat" => self.chat()?,
+                "/retry" => {
+                    let peer = self.peer.as_ref().ok_or(Error::NoActiveConversation)?;
+                    let (_, mailbox) = peer.destination(&self.profile)?;
+                    if self.retry(mailbox)? == 0 {
+                        println!("No messages awaiting confirmation.");
+                    }
+                }
                 "/reset" => self.prompt = Prompt::Reset,
                 "/add" => println!("Usage: /add NAME"),
                 _ if line.starts_with("/add ") => {
@@ -313,14 +337,46 @@ impl Session {
         }
         let peer = self.peer.as_ref().ok_or(Error::NoActiveConversation)?;
         let (name, mailbox) = peer.destination(&self.profile)?;
-        let encrypted = self.profile.encrypt_for(name, text)?;
-        match self.link.forward(mailbox, PayloadKind::Message, &encrypted)? {
-            Submission::Forwarded => println!("Relay accepted for forwarding. Recipient confirmation is unavailable."),
-            Submission::Queued => {
-                println!("Relay queued the message in memory. Recipient confirmation is unavailable.")
+        let pending = self.profile.prepare_message(name, mailbox, text)?;
+        let number = pending.number;
+        match self.link.forward(mailbox, PayloadKind::Message, &pending.ciphertext) {
+            Ok(Submission::Forwarded) => println!("Relay accepted for forwarding. Message #{number} awaiting receipt."),
+            Ok(Submission::Queued) => {
+                println!("Relay queued the message in memory. Message #{number} awaiting receipt.")
+            }
+            Err(error) => {
+                // Keep the exact ciphertext if the response was lost. A definite
+                // refusal must not turn into an unexpected send on the next login.
+                if !self.link.failed() {
+                    self.profile.discard_rejected(number)?;
+                }
+                return Err(error);
             }
         }
         Ok(())
+    }
+
+    /// ### Resubmit the exact encrypted bytes without advancing the MLS ratchet
+    ///
+    /// #### Arguments
+    ///
+    /// * `mailbox` - Verified destination of the saved conversation
+    ///
+    /// #### Errors
+    ///
+    /// * Trust or storage errors block the retry
+    /// * A socket failure leaves all outstanding messages available on reconnect
+    fn retry(&mut self, mailbox: MailboxAddress) -> VayuResult<usize> {
+        let pending = self.profile.pending_messages(mailbox)?;
+        for message in &pending {
+            let number = message.number;
+            match self.link.forward(mailbox, PayloadKind::Message, &message.ciphertext) {
+                Ok(_) => println!("Retried message #{number}. Awaiting receipt."),
+                Err(error) if self.link.failed() => return Err(error),
+                Err(error) => println!("Could not retry message #{number}. {error}"),
+            }
+        }
+        Ok(pending.len())
     }
 
     /// ### Authenticate a Welcome or message before announcing or displaying it
@@ -343,7 +399,9 @@ impl Session {
             PayloadKind::Message => {
                 let name = self.profile.conversation_contact()?.ok_or(Error::NoActiveConversation)?;
                 let (text, receipt) = self.profile.receive_with_receipt(bytes)?;
-                println!("{}: {}", display(&name), display(&text));
+                if let Some(text) = text {
+                    println!("{}: {}", display(&name), display(&text));
+                }
                 // A failed receipt cannot undo the profile commit or reject the text.
                 if let Err(error) = self.link.acknowledge(receipt) {
                     println!("Could not send the receipt. {error}");

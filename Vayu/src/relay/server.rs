@@ -16,6 +16,8 @@ use crate::{Error, Result, profile::MailboxAddress};
 use super::{
     IO_TIMEOUT, login, PayloadKind,
     queue::Queue,
+    receipt::MessageId,
+    confirmations::History,
     frame::{self, Kind},
 };
 
@@ -23,12 +25,25 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Route(u64);
 
-/// ### Decide between a live connection and the offline queue under one lock
+/// ### Keep authenticated routes, waiting copies and receipts consistent
 #[derive(Default)]
 struct Registry {
     connections: HashMap<Route, Connection>,
     mailboxes: HashMap<MailboxAddress, Route>,
     queue: Queue,
+    history: History,
+}
+
+impl Registry {
+    /// ### Keep a socket handle so writes can happen outside the registry lock
+    ///
+    /// #### Arguments
+    ///
+    /// * `mailbox` - Authenticated destination to look up
+    fn lookup(&self, mailbox: MailboxAddress) -> Option<(Route, Arc<Peer>)> {
+        let route = *self.mailboxes.get(&mailbox)?;
+        Some((route, Arc::clone(&self.connections.get(&route)?.peer)))
+    }
 }
 
 /// ### Track pending sockets for shutdown without making them reachable
@@ -124,6 +139,7 @@ fn accept_connections(listener: &TcpListener, routes: &Arc<Routes>, stopping: &A
             let mut registry = routes.lock().unwrap();
             last_cleanup = Instant::now();
             registry.queue.expire(last_cleanup);
+            registry.history.expire(last_cleanup);
         }
         match listener.accept() {
             Ok((socket, _)) => {
@@ -249,11 +265,12 @@ fn remove_peer(routes: &Routes, route: Route, peer: &Peer) {
 fn serve(peer: &Peer, routes: &Routes, session: &login::Session) {
     loop {
         let response = match frame::read(&peer.socket) {
-            Ok(frame::Frame { kind: Kind::Payload(kind, mailbox), bytes }) => forward(mailbox, kind, bytes, routes),
+            Ok(frame::Frame { kind: Kind::Payload(kind, mailbox), bytes }) => {
+                forward(peer, session.mailbox, mailbox, kind, &bytes, routes)
+            }
             Ok(frame::Frame { kind: Kind::Receipt, bytes }) => {
                 if let Some(id) = session.verify_receipt(&bytes) {
-                    let mut registry = routes.lock().unwrap();
-                    registry.queue.acknowledge(session.mailbox, id, Instant::now());
+                    confirm(routes, session, id, &bytes);
                     // A reply here could be mistaken for the next submission's status.
                     continue;
                 }
@@ -269,35 +286,84 @@ fn serve(peer: &Peer, routes: &Routes, session: &login::Session) {
     }
 }
 
-/// ### Forward a live payload or keep an offline application message
+/// ### Save a verified receipt and notify the original sender if connected
 ///
 /// #### Arguments
 ///
+/// * `routes` - Live connections and retained messages
+/// * `session` - Recipient login used to verify the receipt
+/// * `id` - Message identifier covered by the signature
+/// * `receipt` - Signed receipt bytes to pass on unchanged
+fn confirm(routes: &Routes, session: &login::Session, id: MessageId, receipt: &[u8]) {
+    let (route, sender, proof) = {
+        let mut registry = routes.lock().unwrap();
+        let now = Instant::now();
+        let Some(owner) = registry.queue.acknowledge(session.mailbox, id, now) else { return };
+        let proof = registry.history.record(owner, session, id, receipt, now);
+        let Some((route, sender)) = registry.lookup(owner) else { return };
+        (route, sender, proof)
+    };
+    if sender.write(Kind::Confirmed, &proof).is_err() {
+        remove_peer(routes, route, &sender);
+    }
+}
+
+/// ### Retain application messages until receipt, even during a live exchange
+///
+/// #### Arguments
+///
+/// * `peer` - Submitting socket, used to return a previously saved proof
+/// * `sender` - Mailbox authenticated on that socket
 /// * `mailbox` - Address supplied by the sender
 /// * `kind` - Welcome or application message
 /// * `bytes` - Unmodified MLS payload
-/// * `routes` - Current authenticated connections
-fn forward(mailbox: MailboxAddress, kind: PayloadKind, bytes: Vec<u8>, routes: &Routes) -> Kind {
-    // Resolve both indexes under one lock, then release it before writing.
-    let (route, peer) = {
+/// * `routes` - Current authenticated connections and pending deliveries
+fn forward(
+    peer: &Peer,
+    sender: MailboxAddress,
+    mailbox: MailboxAddress,
+    kind: PayloadKind,
+    bytes: &[u8],
+    routes: &Routes,
+) -> Kind {
+    let id = (kind == PayloadKind::Message).then(|| MessageId::from_ciphertext(bytes));
+    let (route, recipient) = {
         let mut registry = routes.lock().unwrap();
-        let Some(&route) = registry.mailboxes.get(&mailbox) else {
-            // The sender rolls back a new chat when its Welcome cannot be forwarded.
-            return match kind {
-                PayloadKind::Welcome => Kind::Disconnected,
-                PayloadKind::Message if registry.queue.try_push(mailbox, bytes, Instant::now()) => Kind::Queued,
-                PayloadKind::Message => Kind::QueueFull,
-            };
+        if let Some(id) = id {
+            let now = Instant::now();
+            if let Some(proof) = registry.history.find(sender, mailbox, id, now) {
+                // The sender missed a receipt. No second delivery is necessary.
+                drop(registry);
+                let _ = peer.write(Kind::Confirmed, &proof);
+                return Kind::Accepted;
+            }
+            if !registry.queue.try_push(sender, mailbox, id, bytes, now) {
+                return Kind::QueueFull;
+            }
+        }
+        let Some(destination) = registry.lookup(mailbox) else {
+            return unavailable(kind);
         };
-        let Some(connection) = registry.connections.get(&route) else { return Kind::Disconnected };
-        (route, Arc::clone(&connection.peer))
+        destination
     };
-    if peer.write(Kind::Payload(kind, mailbox), &bytes).is_err() {
-        // Remove only the failed socket. The owner may already have reconnected.
-        remove_peer(routes, route, &peer);
-        return Kind::Disconnected;
+    if recipient.write(Kind::Payload(kind, mailbox), bytes).is_err() {
+        // The retained copy survives a disconnect during the write.
+        remove_peer(routes, route, &recipient);
+        return unavailable(kind);
     }
     Kind::Accepted
+}
+
+/// ### A failed Welcome rolls back the chat, while text remains queued
+///
+/// #### Arguments
+///
+/// * `kind` - Payload that could not reach a live socket
+fn unavailable(kind: PayloadKind) -> Kind {
+    match kind {
+        PayloadKind::Welcome => Kind::Disconnected,
+        PayloadKind::Message => Kind::Queued,
+    }
 }
 
 /// ### Socket with one reader and serialised writes

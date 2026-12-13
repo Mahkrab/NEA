@@ -21,7 +21,10 @@ const PASSPHRASE: &str = "upgrade fixture";
 /// * [`Error::Database`] if restoring the old schema fails
 fn original_schema(profile: Profile) -> Result<()> {
     profile.connection.execute_batch(
-        "DROP TABLE mailbox;
+        "DROP TRIGGER retire_deliveries;
+         DROP TABLE outbox;
+         DROP TABLE received;
+         DROP TABLE mailbox;
          ALTER TABLE contacts DROP COLUMN mailbox;
          PRAGMA user_version = 1;",
     )?;

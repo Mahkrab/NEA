@@ -71,8 +71,10 @@ pub enum Error {
     RelayFrameTooLarge,
     /// The mailbox owner is offline or the relay could not write to their socket.
     RelayRecipientDisconnected,
-    /// An offline submission exceeded a mailbox or relay queue limit.
+    /// A submission could not reserve a mailbox or relay queue slot.
     RelayQueueFull,
+    /// The profile already has the maximum number of unconfirmed messages.
+    OutboxFull,
     /// The filesystem operation failed.
     Io(io::Error),
     /// An operation on the profile database failed.
@@ -134,6 +136,7 @@ impl fmt::Display for Error {
             Self::InvalidRelayFrame => "Invalid relay frame",
             Self::RelayFrameTooLarge => "Relay frame exceeds the size limit",
             Self::RelayRecipientDisconnected => "The recipient is unavailable on the relay",
+            Self::OutboxFull => "Too many messages awaiting confirmation. Message not sent.",
             Self::RelayQueueFull => "The relay queue is full. Message not accepted.",
             Self::Io(_) => "A Vayu file operation failed",
             Self::Database(_) => "A profile database operation failed",

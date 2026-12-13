@@ -49,7 +49,7 @@ fn both_clients_resume_and_reset_clears_the_selection() {
     assert!(startup.contains("Resumed conversation with Bell."));
     // Resuming a local conversation says nothing about the other client's availability.
     watson.line("Is Bell online?");
-    watson.until("Relay queued the message in memory. Recipient confirmation is unavailable.");
+    watson.until("Relay queued the message in memory. Message #");
     let (mut bell, startup) = reopen(&bell_path, &port);
     assert!(startup.contains("Resumed conversation with Watson."));
     bell.until("Watson: Is Bell online?");
@@ -183,4 +183,92 @@ fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<
     assert_eq!(owner.next_event()?, RelayEvent::Delivery { kind: PayloadKind::Message, bytes: damaged });
     assert_eq!(owner.next_event()?, RelayEvent::Queued);
     Ok(())
+}
+
+/// ### Recover a lost receipt after restarting both profiles and the relay
+#[test]
+fn lost_receipt_retries_without_printing_twice() -> vayu::Result<()> {
+    use vayu::{
+        invitation::Invitation,
+        relay::{LocalRelay, PayloadKind, RelayConnection, RelayEvent},
+    };
+
+    let root = tempfile::tempdir()?;
+    let bell_path = root.path().join("bell");
+    let watson_path = root.path().join("watson");
+    {
+        let mut bell = Profile::create(&bell_path, PASSPHRASE)?;
+        let mut watson = Profile::create(&watson_path, PASSPHRASE)?;
+        let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
+        bell.verify_invitation("Watson", &invitation)?;
+        watson.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
+        watson.join("Bell", &bell.invite("Watson", invitation.key_package())?)?;
+
+        let relay = LocalRelay::start()?;
+        let mut sender = RelayConnection::connect(relay.port(), &bell)?;
+        let mut owner = RelayConnection::connect(relay.port(), &watson)?;
+        let saved = bell.prepare_message("Watson", watson.mailbox_address(), "Display once")?;
+        sender.submit(watson.mailbox_address(), PayloadKind::Message, &saved.ciphertext)?;
+        let RelayEvent::Delivery { bytes, .. } = owner.next_event()? else { panic!("expected a live delivery") };
+        let (text, _unsent) = watson.receive_with_receipt(&bytes)?;
+        assert_eq!(text.as_deref(), Some("Display once"));
+        // Neither the recipient's receipt nor the sender's relay reply is processed.
+    }
+
+    let (_relay, port) = relay();
+    let (mut watson, _) = reopen(&watson_path, &port);
+    let (mut bell, startup) = reopen(&bell_path, &port);
+    assert!(startup.contains("Retried message #1."));
+    bell.until("Message #1: recipient confirmed receipt.");
+    bell.line("/retry");
+    bell.until("No messages awaiting confirmation.");
+
+    // A second, identical line typed deliberately is a distinct MLS message.
+    bell.line("Display once");
+    bell.until("Message #2: recipient confirmed receipt.");
+    bell.line("End of test");
+    let output = watson.until("Bell: End of test");
+    assert_eq!(output.matches("Bell: Display once").count(), 1);
+    assert!(!output.contains("Incoming payload rejected"));
+    Ok(())
+}
+
+/// ### Return the saved receipt while the original recipient is offline
+#[test]
+fn sender_recovers_confirmation_after_missing_the_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let bell_path = root.path().join("bell");
+    let watson_path = root.path().join("watson");
+    let (_relay, port) = relay();
+    let mut bell = Terminal::create(&bell_path, &port);
+    let mut watson = Terminal::create(&watson_path, &port);
+    let (a, key_a) = bell.share();
+    let (b, key_b) = watson.share();
+    bell.verify("Watson", &b, &key_b);
+    watson.verify("Bell", &a, &key_a);
+    bell.line("/chat");
+    watson.until("Conversation with Bell ready.");
+    watson.line("/quit");
+    watson.exit(true);
+
+    bell.line("A delayed exchange");
+    bell.until("Relay queued the message in memory. Message #1 awaiting receipt.");
+    bell.line("/retry");
+    let retry = bell.until("Retried message #1.");
+    assert!(!retry.contains("confirmed receipt"));
+    bell.line("/quit");
+    bell.exit(true);
+
+    let (mut watson, _) = reopen(&watson_path, &port);
+    watson.until("Bell: A delayed exchange");
+    // A response to a subsequent submission ensures the receipt reached the relay.
+    watson.line("Acknowledged");
+    watson.until("Relay queued the message in memory.");
+    watson.line("/quit");
+    watson.exit(true);
+    let (mut bell, startup) = reopen(&bell_path, &port);
+    assert!(startup.contains("Retried message #1."));
+    bell.until("Message #1: recipient confirmed receipt.");
+    bell.line("/retry");
+    bell.until("No messages awaiting confirmation.");
 }

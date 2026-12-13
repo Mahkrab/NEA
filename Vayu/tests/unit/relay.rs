@@ -139,3 +139,61 @@ fn mailbox_owner_reconnects_after_rejected_claims() -> Result<()> {
     assert_eq!(third_connection.stream.read(&mut [0])?, 0);
     Ok(())
 }
+
+/// ### Verify the proof independently and require the expected recipient and message
+#[test]
+fn only_the_expected_recipient_can_confirm_a_pending_message() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut bell = Profile::create(&root.path().join("bell"), "fixture")?;
+    let mut watson = Profile::create(&root.path().join("watson"), "fixture")?;
+    let other = Profile::create(&root.path().join("other"), "fixture")?;
+    let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
+    bell.verify_invitation("Watson", &invitation)?;
+    bell.invite("Watson", invitation.key_package())?;
+    let address = watson.mailbox_address();
+    let pending = bell.prepare_message("Watson", address, "One message")?;
+    let id = MessageId::from_ciphertext(&pending.ciphertext);
+    let proof = |profile: &Profile, digest: MessageId| -> Result<Vec<u8>> {
+        let key = profile.mailbox_address();
+        let challenge = [9; 32];
+        let signed = [b"Vayu mailbox receipt v1\0".as_slice(), key.as_bytes(), &challenge, &digest.0].concat();
+        let signature = profile.sign_mailbox(&signed)?;
+        Ok([key.as_bytes().as_slice(), &challenge, &digest.0, &signature].concat())
+    };
+
+    let mut tampered = proof(&watson, id)?;
+    tampered[32] ^= 1;
+    assert!(matches!(Confirmation::verify(&tampered), Err(Error::InvalidRelayFrame)));
+    let wrong_owner = Confirmation::verify(&proof(&other, id)?)?;
+    let wrong_message = Confirmation::verify(&proof(&watson, MessageId::from_ciphertext(b"different"))?)?;
+    assert_eq!(bell.confirm_delivery(wrong_owner)?, None);
+    assert_eq!(bell.confirm_delivery(wrong_message)?, None);
+    assert_eq!(bell.pending_messages(address)?.len(), 1);
+
+    let valid = proof(&watson, id)?;
+    assert_eq!(bell.confirm_delivery(Confirmation::verify(&valid)?)?, Some(pending.number));
+    assert_eq!(bell.confirm_delivery(Confirmation::verify(&valid)?)?, None);
+    assert!(bell.pending_messages(address)?.is_empty());
+    Ok(())
+}
+
+/// ### Limit receipt lookup to the original pair and expire it without renewal
+#[test]
+fn saved_proof_is_scoped_to_the_original_exchange() -> Result<()> {
+    use std::time::Instant;
+    use ed25519_dalek::SigningKey;
+    use super::{confirmations::History, queue::RETENTION};
+
+    let sender = MailboxAddress::parse(&SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes())?;
+    let mailbox = MailboxAddress::parse(&SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes())?;
+    let session = login::Session { mailbox, challenge: [3; 32] };
+    let id = MessageId::from_ciphertext(b"original");
+    let now = Instant::now();
+    let mut history = History::default();
+    let proof = history.record(sender, &session, id, &[0; 96], now);
+    assert!(history.find(mailbox, mailbox, id, now).is_none());
+    assert!(history.find(sender, sender, id, now).is_none());
+    assert_eq!(history.find(sender, mailbox, id, now + RETENTION - Duration::from_secs(1)), Some(proof));
+    assert!(history.find(sender, mailbox, id, now + RETENTION).is_none());
+    Ok(())
+}

@@ -1,5 +1,7 @@
 //! Checks profile transaction rollback and identity recovery.
 
+#[path = "delivery.rs"]
+mod delivery_tests;
 #[path = "mailbox.rs"]
 mod mailbox_tests;
 
@@ -73,7 +75,7 @@ fn failed_commit_does_not_return_plaintext_and_receive_can_retry() -> Result<()>
         Err(Error::Database(source)) if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
     ));
     read.commit()?;
-    assert_eq!(bob.receive_with_receipt(&message)?.0, "After commit");
+    assert_eq!(bob.receive_with_receipt(&message)?.0.as_deref(), Some("After commit"));
     Ok(())
 }
 

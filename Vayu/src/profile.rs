@@ -9,6 +9,7 @@
 mod tests;
 
 mod contacts;
+mod delivery;
 mod mailbox;
 mod store;
 
@@ -27,6 +28,7 @@ use store::Provider;
 
 pub use contacts::{ContactStatus, fingerprint};
 pub use mailbox::MailboxAddress;
+pub use delivery::PendingMessage;
 
 /// ### File name of the encrypted profile database
 const DATABASE_NAME: &str = "profile.db";
@@ -100,6 +102,7 @@ impl Profile {
                 params![client.identifier(), client.contact_key()],
             )?;
             store::add_mailbox(&tx)?;
+            store::upgrade_delivery(&tx)?;
             tx.commit()?;
             connection.close().map_err(|(_, error)| error)?;
         }
@@ -142,6 +145,8 @@ impl Profile {
             store::add_mailbox(&tx)?;
         }
         let mailbox = mailbox::load(&tx)?;
+        store::upgrade_delivery(&tx)?;
+        delivery::expire(&tx)?;
         tx.commit()?;
         Ok(Self { connection, mailbox })
     }

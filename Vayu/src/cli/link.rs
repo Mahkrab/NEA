@@ -12,7 +12,7 @@ use std::{
 use vayu::{
     Error, Result,
     profile::MailboxAddress,
-    relay::{Receipt, PayloadKind, RelayConnection, RelayEvent, RelaySender},
+    relay::{Receipt, PayloadKind, RelayConnection, RelayEvent, RelaySender, Confirmation},
 };
 
 /// ### Maximum wait for a relay submission response
@@ -22,6 +22,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
 pub(super) enum Event {
     Input(io::Result<Option<String>>),
     Delivery(PayloadKind, Vec<u8>),
+    Confirmed(Confirmation),
     RelayLost(Error),
 }
 
@@ -58,6 +59,7 @@ impl Link {
                 loop {
                     let sent = match reader.next_event() {
                         Ok(RelayEvent::Delivery { kind, bytes }) => events.send(Event::Delivery(kind, bytes)).is_ok(),
+                        Ok(RelayEvent::Confirmed(proof)) => events.send(Event::Confirmed(proof)).is_ok(),
                         Ok(RelayEvent::Accepted) => replies.try_send(Ok(Submission::Forwarded)).is_ok(), // its okay...
                         Ok(RelayEvent::Queued) => replies.try_send(Ok(Submission::Queued)).is_ok(),
                         Err(error @ (Error::RelayRecipientDisconnected | Error::RelayQueueFull)) => {

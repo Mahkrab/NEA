@@ -1,4 +1,4 @@
-//! Holds offline messages in acceptance order for the lifetime of one relay.
+//! Holds unconfirmed messages in acceptance order for the lifetime of one relay.
 
 #[cfg(test)]
 #[path = "../../tests/unit/queue.rs"]
@@ -14,7 +14,7 @@ use crate::profile::MailboxAddress;
 use super::receipt::MessageId;
 
 /// ### Lifetime measured from acceptance on the relay's clock
-const RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+pub(super) const RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// ### Maximum number of waiting messages for one destination
 pub const MAILBOX_LIMIT: usize = 64;
@@ -27,6 +27,7 @@ const BYTE_LIMIT: usize = 16 * 1024 * 1024;
 
 /// ### One application frame held without inspecting its contents
 pub(super) struct Message {
+    sender: MailboxAddress,
     mailbox: MailboxAddress,
     id: MessageId,
     accepted_at: Instant,
@@ -61,19 +62,27 @@ impl Queue {
     ///
     /// #### Arguments
     ///
-    /// * `mailbox` - Destination of the offline message
+    /// * `sender` - Authenticated mailbox that should receive the receipt
+    /// * `mailbox` - Destination of the message
+    /// * `id` - Digest calculated for the receipt lookup before locking the registry
     /// * `bytes` - Payload already checked against the relay frame limit
     /// * `now` - Relay time at the point of submission
-    pub(super) fn try_push(&mut self, mailbox: MailboxAddress, bytes: Vec<u8>, now: Instant) -> bool {
+    pub(super) fn try_push(
+        &mut self,
+        sender: MailboxAddress,
+        mailbox: MailboxAddress,
+        id: MessageId,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
         self.expire(now);
-        let id = MessageId::from_ciphertext(&bytes);
         // One receipt must identify one copy. A repeat cannot extend its deadline.
-        if self
+        if let Some(previous) = self
             .messages
             .iter()
-            .any(|message| message.mailbox == mailbox && message.id == id)
+            .find(|message| message.mailbox == mailbox && message.id == id)
         {
-            return true;
+            return previous.sender == sender;
         }
         if self.messages.len() >= MESSAGE_LIMIT || self.payload_bytes + bytes.len() > BYTE_LIMIT {
             return false;
@@ -86,7 +95,7 @@ impl Queue {
 
         self.payload_bytes += bytes.len();
         self.messages
-            .push_back(Arc::new(Message { mailbox, id, accepted_at: now, bytes }));
+            .push_back(Arc::new(Message { sender, mailbox, id, accepted_at: now, bytes: bytes.to_vec() }));
         true
     }
 
@@ -110,23 +119,22 @@ impl Queue {
 
     /// ### Remove only the waiting copy covered by a verified receipt
     ///
-    /// Live, expired and previously confirmed messages have no entry to remove.
+    /// Return the original sender. Expired or previously confirmed messages have no entry.
     ///
     /// #### Arguments
     ///
     /// * `owner` - Mailbox authenticated on the connection that sent the receipt
     /// * `id` - Identifier covered by the owner's signature
     /// * `now` - Relay time when applying the receipt
-    pub(super) fn acknowledge(&mut self, owner: MailboxAddress, id: MessageId, now: Instant) {
+    pub(super) fn acknowledge(&mut self, owner: MailboxAddress, id: MessageId, now: Instant) -> Option<MailboxAddress> {
         self.expire(now);
-        if let Some(index) = self
+        let index = self
             .messages
             .iter()
-            .position(|message| message.mailbox == owner && message.id == id)
-            && let Some(message) = self.messages.remove(index)
-        {
-            self.payload_bytes -= message.bytes.len();
-        }
+            .position(|message| message.mailbox == owner && message.id == id)?;
+        let message = self.messages.remove(index)?;
+        self.payload_bytes -= message.bytes.len();
+        Some(message.sender)
     }
 
     /// ### Release expired payloads and their share of the byte allowance

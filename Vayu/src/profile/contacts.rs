@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::{Error, Result};
 
 use super::{Profile, MailboxAddress, conversation_contact, load_client};
-pub(super) use invitations::remember_mailbox;
+pub(super) use invitations::{contact_mailbox, remember_mailbox};
 
 /// ### Trust state of a given contact key
 ///
