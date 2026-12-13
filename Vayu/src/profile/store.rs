@@ -11,7 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{Error, Result};
 
 /// ### Supported profile database schema version
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// ### JSON codec for OpenMLS database values
 #[derive(Default)]
@@ -151,7 +151,7 @@ pub(super) fn connect(path: &Path, passphrase: &str) -> Result<Connection> {
 /// #### Errors
 ///
 /// * [`Error::OpenMls`] if the provider migrations fail
-/// * [`Error::Database`] if Vayu cannot create or store the schema version
+/// * [`Error::Database`] if Vayu cannot create the profile tables
 pub(super) fn initialise(connection: &mut Connection) -> Result<()> {
     SqliteStorageProvider::<Json, _>::new(&mut *connection)
         .run_migrations()
@@ -171,11 +171,28 @@ pub(super) fn initialise(connection: &mut Connection) -> Result<()> {
             CHECK ((group_id IS NULL) = (contact_name IS NULL))
         ) STRICT;",
     )?;
+    Ok(())
+}
+
+/// ### Finish creating or upgrading the profile before publishing its new version
+///
+/// #### Arguments
+///
+/// * `connection` - Transaction containing the profile and contact tables
+///
+/// #### Errors
+///
+/// * [`Error::OpenMls`] if the random source fails
+/// * [`Error::Database`] if the mailbox or schema version cannot be saved
+pub(super) fn add_mailbox(connection: &Connection) -> Result<()> {
+    super::mailbox::initialise(connection)?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
 
 /// ### Check the stored profile schema version, im scheming
+///
+/// Returns true only for the original schema without mailboxes.
 ///
 /// #### Arguments
 ///
@@ -185,10 +202,11 @@ pub(super) fn initialise(connection: &mut Connection) -> Result<()> {
 ///
 /// * [`Error::Database`] if the version cannot be read
 /// * [`Error::UnsupportedProfile`] if the version is unsupported
-pub(super) fn check_version(connection: &Connection) -> Result<()> {
+pub(super) fn needs_mailbox_upgrade(connection: &Connection) -> Result<bool> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
-        return Err(Error::UnsupportedProfile);
+    match version {
+        1 => Ok(true),
+        SCHEMA_VERSION => Ok(false),
+        _ => Err(Error::UnsupportedProfile),
     }
-    Ok(())
 }

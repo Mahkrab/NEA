@@ -23,6 +23,12 @@ pub enum Error {
     UnsupportedProfile,
     /// OpenMLS could not find or read the profile's private signing key.
     SigningKeyUnavailable,
+    /// The saved mailbox key pair is missing or inconsistent.
+    MailboxKeyUnavailable,
+    /// The signed key package has no usable mailbox address.
+    InvalidMailboxAddress,
+    /// A verified signing key has advertised a different mailbox.
+    MailboxChanged,
     /// The profile records a conversation whose MLS state is incomplete.
     IncompleteConversation,
     /// A contact name was empty or consisted only of whitespace.
@@ -98,6 +104,9 @@ impl fmt::Display for Error {
             Self::ProfileUnlock(_) => "Could not unlock the profile. Check its passphrase and file",
             Self::UnsupportedProfile => "The file does not contain a supported Vayu profile",
             Self::SigningKeyUnavailable => "The profile signing key is missing or unreadable",
+            Self::MailboxKeyUnavailable => "The profile mailbox key is missing or unreadable",
+            Self::InvalidMailboxAddress => "Invalid or missing mailbox address. Ask for a fresh invitation",
+            Self::MailboxChanged => "The mailbox for this verified key has changed. The saved address was kept",
             Self::IncompleteConversation => "The profile conversation is incomplete",
             Self::ContactNameRequired => "A contact needs a local name",
             Self::InvalidContactKey => "Expected a 32-byte Ed25519 public key",

@@ -265,6 +265,7 @@ mod terminal {
     #[test]
     fn two_clients_verify_exchange_and_reopen() {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use vayu::{profile::Profile, invitation::Invitation};
 
         let directory = tempfile::tempdir().unwrap();
         let (mut relay, port) = relay();
@@ -285,6 +286,11 @@ mod terminal {
         bell.line("/chat");
         bell.until("Contact key has not been verified");
         bell.verify("Watson", &format!("Invitation: {watson_invite}"), &watson_fingerprint);
+        // Check /add saved the signed mailbox before /chat can learn it from the package.
+        let saved = Profile::open(&bell_path, PASSPHRASE).unwrap();
+        let expected = Invitation::parse(&watson_invite).unwrap().mailbox_address();
+        assert!(saved.contact_mailbox("Watson").unwrap() == Some(expected));
+        drop(saved);
 
         let mut decoded = URL_SAFE_NO_PAD.decode(watson_invite.strip_prefix("vayu1:").unwrap()).unwrap();
         decoded[8] ^= 1;

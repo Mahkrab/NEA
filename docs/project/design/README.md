@@ -27,7 +27,7 @@ flowchart LR
 
 Envelopes will carry ciphertext, routing details, delivery identifiers and expiry. The clients will authenticate the fields they rely on, subject to the envelope design described below. Private keys and readable messages will stay on clients.
 
-Clients will create keys locally and register an opaque identifier with proof of key ownership. Contact names will stay local. Key replacement, collection and acknowledgement will require authentication and replay protection.
+Clients create their keys locally. I save each verified contact's [mailbox address](/docs/project/design/README.md#mailbox-addresses) alongside their local name. The relay still uses temporary routes for delivery.
 
 I compare contact key fingerprints through a trusted channel outside the relay. The client warns if an invitation uses a different key for a contact I have already verified.
 
@@ -46,11 +46,31 @@ Identities will use signing keys and credentials containing opaque identifiers. 
 MLS key-state changes need consistent ordering. Delayed messages need bounded retention of old keys, trading some [forward secrecy](https://book.openmls.tech/forward_secrecy.html) for delayed delivery. I will define limits alongside expiry. Relay access control and receipts remain Vayu's responsibility; I will not claim cryptographic deniability.
 
 
+## Mailbox addresses
+
+When Watson reconnects, the relay gives him a new route. Bell still knows Watson's signing key, but the old route no longer reaches him. I wanted an address that Bell could keep even when Watson disconnects.
+
+I chose a separate Ed25519 key pair for each mailbox. **The 32-byte public key is the address.** The existing MLS identifier is a random label, so knowing it wouldn't prove who controls the mailbox. With a separate key I can prove ownership to the relay without using the MLS signing key for logins. The trade-off is that the relay will be able to link visits to the same mailbox.
+
+### How I save a contact's address
+
+I put the address inside the [signed MLS key package](https://www.rfc-editor.org/rfc/rfc9420.html#section-10) using a [private-use extension](https://www.rfc-editor.org/rfc/rfc9420.html#section-17.3) numbered `0xF001`. Bell checks Watson's fingerprint as before. Once verified, the client saves the signing key and the address together. Changing the route doesn't change the address. If the same signing key advertises a different mailbox, Vayu rejects the invitation and keeps the saved address.
+
+If Watson's signing key changes, Bell has to verify it again. Until then, Vayu blocks access to the saved contact's address. Verifying a replacement identity replaces the old address and ends the old conversation.
+
+### Proving ownership to the relay (proposed)
+
+The signature on an invitation tells Bell which address Watson advertised. The relay will still need to check who is connecting. On registration and each reconnect, I plan to have the relay issue a fresh, single-use random challenge for that connection. The client will sign a fixed Vayu login label, the mailbox address and the challenge with its private mailbox key. The relay will verify the signature using the address and reject expired or reused challenges.
+
+I'll keep outstanding challenges and the mapping from authenticated mailboxes to live connections in memory. Disconnecting removes the connection. A relay restart clears both, so clients will need to prove ownership again. This avoids keeping a permanent account directory. I'll use the authenticated connection to restrict collection and acknowledgement to the mailbox owner for [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
+
 ## Client storage
 
 Each client uses a default profile directory unless I choose another with `--profile`. Keys, contacts and conversation state go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. The client requires SQLCipher and asks for the passphrase through the terminal.
 
 The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. I plan to keep the relay queue in memory, so it will be lost on restart.
+
+The encrypted database holds the mailbox key pair. Opening an older profile upgrades it from version 1 to version 2 in one transaction. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
@@ -102,7 +122,7 @@ After reconnecting I use `/share` and `/add` again to refresh the routes. If the
 
 The invitation starts with `vayu1:`. Its URL-safe Base64 body contains the current route, public identifier, public signing key and a public MLS key package. When I add a contact, the client validates the package and checks that its signed credential and signing key match the invitation. It calculates a SHA-256 fingerprint from the signing key for me to compare. The route tells the relay where to forward messages, and the fingerprint helps me verify the key.
 
-Each `/share` produces a fresh single-use package. The recipient keeps the private package material in its protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
+Each `/share` produces a fresh single-use package with the same mailbox address. An older invitation without an address is rejected. A fresh invitation signed by an already verified contact fills in their missing address without another fingerprint check. The private package material stays in the protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
 The local relay uses a length-prefixed frame with a version, a frame type, an opaque destination identifier and an MLS payload. Setup frames carry the serialised MLS Welcome and application frames carry the serialised encrypted message. The relay uses the destination to forward the frame to a connected client. It rejects unsupported versions, malformed frames and frames exceeding a defined maximum before allocating or forwarding their payloads. The current relay uses a big-endian length and routing identifier, with a maximum payload of 64 KiB. The routing header is transport metadata and is not authenticated by MLS.
 

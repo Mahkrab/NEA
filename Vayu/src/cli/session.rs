@@ -146,7 +146,7 @@ impl Session {
                 if !line.trim().eq_ignore_ascii_case(&fingerprint(invitation.public_key())?) {
                     println!("Fingerprint mismatch. Contact verification was cancelled.");
                 } else {
-                    self.profile.verify_contact(&name, invitation.public_key())?;
+                    self.profile.verify_invitation(&name, &invitation)?;
                     self.select(name, invitation, "Contact verified");
                 }
             }
@@ -215,7 +215,7 @@ impl Session {
 
         println!("Their fingerprint: {}", fingerprint(invitation.public_key())?);
         // Record a changed key before prompting, even if the user cancels or quits.
-        match self.profile.check_contact_key(&name, invitation.public_key())? {
+        match self.profile.check_invitation(&name, &invitation)? {
             ContactStatus::Verified => {
                 self.select(name, invitation, "Contact already verified");
                 return Ok(());

@@ -10,7 +10,7 @@ mod tests;
 use openmls::prelude::{
     BasicCredential, Ciphersuite, ContentType, CredentialWithKey, GroupId, KeyPackage, KeyPackageIn, MlsGroup,
     MlsGroupCreateConfig, MlsGroupJoinConfig, MlsMessageBodyIn, MlsMessageIn, OpenMlsRand, ProcessedMessageContent,
-    ProtocolVersion, StagedWelcome, WireFormat, OpenMlsCrypto,
+    ProtocolVersion, StagedWelcome, WireFormat, OpenMlsCrypto, KeyPackageBuilder,
     tls_codec::{Deserialize, Serialize},
 };
 use openmls_basic_credential::SignatureKeyPair;
@@ -140,11 +140,15 @@ where
     ///
     /// The recipient must verify the signing key independently.
     ///
+    /// #### Arguments
+    ///
+    /// * `builder` - Key package options, including any signed extensions
+    ///
     /// #### Errors
     ///
     /// * [`Error::OpenMls`] if OpenMLS cannot create, store or serialise the package
-    pub(super) fn key_package(&self) -> Result<Vec<u8>> {
-        let bundle = KeyPackage::builder()
+    pub(super) fn build_key_package(&self, builder: KeyPackageBuilder) -> Result<Vec<u8>> {
+        let bundle = builder
             .build(CIPHERSUITE, &self.provider, &self.signer, self.credential())
             .map_err(|error| Error::openmls("create and store the key package", error))?;
         bundle

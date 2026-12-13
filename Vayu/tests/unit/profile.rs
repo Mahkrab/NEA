@@ -1,5 +1,8 @@
 //! Checks profile transaction rollback and identity recovery.
 
+#[path = "mailbox.rs"]
+mod mailbox_tests;
+
 use std::error::Error as _;
 
 use openmls_sqlite_storage::Codec;

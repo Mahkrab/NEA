@@ -10,14 +10,13 @@ Demonstrate encrypted text exchange between two local clients, verify contacts a
 - Phase 4: Add the command-line workflow and demonstrate the complete exchange.
 - Phase 5: Test the milestone against its objectives and record the results.
 
-### Milestone 2: Server-side relay
+### Milestone 2: Authenticated mailboxes
 
-Run the relay separately and authenticate access to each mailbox.
-
-- Phase 1: Run the relay as a separate service.
-- Phase 2: Establish mailbox identifiers and ownership.
-- Phase 3: Authenticate access and reject unauthorised clients.
-- Phase 4: Connect clients to the service and test the workflow.
+- Phase 1: Give each profile a stable mailbox address tied to a key it controls. Save a contact's address when I verify their key.
+- Phase 2: Have the client prove ownership to the relay when registering the mailbox and each time it reconnects.
+- Phase 3: Forward encrypted messages to the mailbox owner's current connection. Report the recipient as unavailable while they're offline.
+- Phase 4: Have the CLI reconnect to the mailbox and resume a saved chat without repeating `/share` or `/add`.
+- Phase 5: Check that another profile can't take over the mailbox or reuse an old proof. Reconnect the owner and test messaging in both directions.
 
 ### Milestone 3: Delay-tolerence
 

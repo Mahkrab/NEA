@@ -12,6 +12,15 @@ use super::*;
 
 /// ### Helpers for clients backed by in-memory OpenMLS storage
 impl Client<OpenMlsRustCrypto> {
+    /// ### Build a plain MLS key package for tests without a persistent profile
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::OpenMls`] if generating, storing or encoding the package fails
+    fn key_package(&self) -> Result<Vec<u8>> {
+        self.build_key_package(KeyPackage::builder())
+    }
+
     /// ### Create a test client with independent in-memory storage
     ///
     /// #### Errors

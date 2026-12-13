@@ -7,5 +7,6 @@ files = [
   "project/design/README.md",
   "project/plan/README.md",
   "project/development/milestones/01/README.md",
+  "project/development/milestones/02/README.md",
   "project/testing/README.md",
 ]

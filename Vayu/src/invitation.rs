@@ -10,7 +10,7 @@ use openmls_rust_crypto::RustCrypto;
 
 use crate::{
     Error, Result, client,
-    profile::Profile,
+    profile::{Profile, MailboxAddress},
     relay::{MAX_PAYLOAD_BYTES, Route},
 };
 
@@ -28,6 +28,7 @@ const MAX_ENCODED_BYTES: usize = (4 * (HEADER_BYTES + MAX_PAYLOAD_BYTES)).div_ce
 pub struct Invitation {
     route: Route,
     public_key: [u8; 32],
+    mailbox: MailboxAddress,
     key_package: Vec<u8>,
 }
 
@@ -63,6 +64,7 @@ impl Invitation {
     ///
     /// * [`Error::InvalidInvitation`] for invalid encoding, length or version
     /// * [`Error::InvitationIdentityMismatch`] if the signed identity differs from the header
+    /// * [`Error::InvalidMailboxAddress`] if the package lacks a valid, separate mailbox key
     /// * MLS package validation errors, including expired or unsupported packages
     pub fn parse(text: &str) -> Result<Self> {
         let encoded = text.trim().strip_prefix(PREFIX).ok_or(Error::InvalidInvitation)?;
@@ -87,7 +89,13 @@ impl Invitation {
         if credential.identity() != &header[8..24] || leaf.signature_key().as_slice() != public_key {
             return Err(Error::InvitationIdentityMismatch);
         }
-        Ok(Self { route, public_key, key_package: key_package.to_vec() })
+        let mailbox = MailboxAddress::from_package(&package)?;
+        Ok(Self { route, public_key, mailbox, key_package: key_package.to_vec() })
+    }
+
+    /// ### Return the signed address, pending verification of the contact's identity
+    pub fn mailbox_address(&self) -> MailboxAddress {
+        self.mailbox
     }
 
     /// ### Read the advertised connection route
