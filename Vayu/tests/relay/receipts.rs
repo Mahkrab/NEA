@@ -53,7 +53,7 @@ fn receipt(seed: u8, challenge: &[u8; 32], payload: &[u8]) -> Vec<u8> {
 /// #### Arguments
 ///
 /// * `stream` - Client that finished writing receipts
-/// * `expected` - Rejection frame for an invalid signature, or empty for success
+/// * `expected` - All remaining frames expected before the connection closes
 ///
 /// #### Errors
 ///
@@ -105,5 +105,12 @@ fn only_current_owner_can_confirm_one_message() -> Result<()> {
     finish(owner, &[])?;
 
     let (owner, _) = collect(&relay, &second)?;
-    finish(owner, &[])
+    finish(owner, &[])?;
+
+    // The sender should see exactly one confirmation across all those attempts.
+    let mut expected = wire_header(162, 6, 15).to_vec();
+    expected.extend(login::address(2));
+    expected.extend(challenge);
+    expected.extend_from_slice(&confirmed[6..]);
+    finish(sender, &expected)
 }

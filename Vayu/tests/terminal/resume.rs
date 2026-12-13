@@ -2,9 +2,29 @@
 
 use std::path::Path;
 
-use vayu::profile::Profile;
+use vayu::{profile::Profile, invitation::Invitation};
 
 use super::{relay, Terminal, PASSPHRASE};
+
+/// ### Start a verified conversation before testing a disconnect
+///
+/// #### Arguments
+///
+/// * `bell_path` - Sender's temporary profile directory
+/// * `watson_path` - Recipient's temporary profile directory
+///
+/// #### Errors
+///
+/// * Profile, invitation or MLS errors prevent the clients from starting the chat
+pub(super) fn saved_chat(bell_path: &Path, watson_path: &Path) -> vayu::Result<(Profile, Profile)> {
+    let mut bell = Profile::create(bell_path, PASSPHRASE)?;
+    let mut watson = Profile::create(watson_path, PASSPHRASE)?;
+    let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
+    bell.verify_invitation("Watson", &invitation)?;
+    watson.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
+    watson.join("Bell", &bell.invite("Watson", invitation.key_package())?)?;
+    Ok((bell, watson))
+}
 
 /// ### Reopen a client and wait for its first command prompt
 ///
@@ -12,7 +32,7 @@ use super::{relay, Terminal, PASSPHRASE};
 ///
 /// * `path` - Protected profile containing the saved state
 /// * `port` - Port of the running test relay
-fn reopen(path: &Path, port: &str) -> (Terminal, String) {
+pub(super) fn reopen(path: &Path, port: &str) -> (Terminal, String) {
     let mut client = Terminal::client(path, port);
     client.hidden("Profile passphrase: ", PASSPHRASE);
     let startup = client.until("> ");
@@ -129,23 +149,15 @@ fn older_chat_needs_one_signed_invitation() -> vayu::Result<()> {
 /// ### Collect a full mailbox after the sender exits and reject a damaged message
 #[test]
 fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<()> {
-    use vayu::{
-        invitation::Invitation,
-        relay::{MAILBOX_LIMIT, PayloadKind, RelayConnection, RelayEvent},
-    };
+    use vayu::relay::{MAILBOX_LIMIT, PayloadKind, RelayConnection, RelayEvent};
 
     let root = tempfile::tempdir()?;
     let watson_path = root.path().join("watson");
     let (_relay, port) = relay();
     let mut damaged = Vec::new();
     {
-        let mut bell = Profile::create(&root.path().join("bell"), PASSPHRASE)?;
-        let mut watson = Profile::create(&watson_path, PASSPHRASE)?;
-        let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
-        bell.verify_invitation("Watson", &invitation)?;
-        watson.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
-        let welcome = bell.invite("Watson", invitation.key_package())?;
-        watson.join("Bell", &welcome)?;
+        let (mut bell, watson) = saved_chat(&root.path().join("bell"), &watson_path)?;
+        let address = watson.mailbox_address();
         drop(watson);
 
         let mut sender = RelayConnection::connect(port.parse().unwrap(), &bell)?;
@@ -155,7 +167,7 @@ fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<
                 *bytes.last_mut().unwrap() ^= 1;
                 damaged.clone_from(&bytes);
             }
-            sender.submit(invitation.mailbox_address(), PayloadKind::Message, &bytes)?;
+            sender.submit(address, PayloadKind::Message, &bytes)?;
             assert_eq!(sender.next_event()?, RelayEvent::Queued);
         }
     }
@@ -188,22 +200,13 @@ fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<
 /// ### Recover a lost receipt after restarting both profiles and the relay
 #[test]
 fn lost_receipt_retries_without_printing_twice() -> vayu::Result<()> {
-    use vayu::{
-        invitation::Invitation,
-        relay::{LocalRelay, PayloadKind, RelayConnection, RelayEvent},
-    };
+    use vayu::relay::{LocalRelay, PayloadKind, RelayConnection, RelayEvent};
 
     let root = tempfile::tempdir()?;
     let bell_path = root.path().join("bell");
     let watson_path = root.path().join("watson");
     {
-        let mut bell = Profile::create(&bell_path, PASSPHRASE)?;
-        let mut watson = Profile::create(&watson_path, PASSPHRASE)?;
-        let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
-        bell.verify_invitation("Watson", &invitation)?;
-        watson.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
-        watson.join("Bell", &bell.invite("Watson", invitation.key_package())?)?;
-
+        let (mut bell, mut watson) = saved_chat(&bell_path, &watson_path)?;
         let relay = LocalRelay::start()?;
         let mut sender = RelayConnection::connect(relay.port(), &bell)?;
         let mut owner = RelayConnection::connect(relay.port(), &watson)?;

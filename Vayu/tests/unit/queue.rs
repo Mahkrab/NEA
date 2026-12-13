@@ -28,7 +28,7 @@ impl Queue {
     }
 }
 
-/// ### Keep the original encrypted bytes in acceptance order across mailboxes
+/// ### Recover encrypted messages in order one nanosecond before expiry
 #[cfg(feature = "sqlcipher")]
 #[test]
 fn preserves_ciphertext_and_destination() -> crate::Result<()> {
@@ -51,14 +51,21 @@ fn preserves_ciphertext_and_destination() -> crate::Result<()> {
     assert!(queue.submit(bell.mailbox_address(), &watson.encrypt("For Bell")?, now));
     assert!(queue.submit(address, &second, now));
 
-    let mut waiting = queue.waiting(address, now).into_iter();
+    // Use the objective's deadline independently of the relay's retention constant.
+    let deadline = now + Duration::from_secs(14 * 86_400);
+    let before = deadline - Duration::from_nanos(1);
+    let mut waiting = queue.waiting(address, before).into_iter();
     for (expected, text) in [(first, "First message"), (second, "Second message")] {
         let message = waiting.next().unwrap();
-        let stored = message.payload_at(now).unwrap();
+        let stored = message.payload_at(before).unwrap();
         assert_eq!(stored, expected);
         assert_eq!(watson.receive(stored)?, text);
+        assert!(message.payload_at(deadline).is_none());
     }
     assert!(waiting.next().is_none());
+    assert!(queue.waiting(address, deadline).is_empty());
+    assert!(queue.messages.is_empty());
+    assert_eq!(queue.payload_bytes, 0);
     Ok(())
 }
 

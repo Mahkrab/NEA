@@ -39,6 +39,8 @@ fn relay_reports_a_bind_failure() {
 #[cfg(unix)]
 mod terminal {
     #[cfg(feature = "sqlcipher")]
+    mod interrupted;
+    #[cfg(feature = "sqlcipher")]
     mod resume;
 
     use std::{

@@ -93,3 +93,19 @@ In the [restart test](/Vayu/tests/terminal/resume.rs) I stopped after Watson's c
 I also closed Bell's client before Watson collected a message. By the time Bell came back, Watson was offline again. The [relay](/Vayu/src/relay/confirmations.rs) returned the signed receipt it had kept. Running `/retry` then gave me `No messages awaiting confirmation.`
 
 Next I'll check the whole exchange against [objectives O06 to O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
+
+## Phase 5: testing an interrupted conversation
+
+If Bell closes Vayu just after pressing Enter, I can't tell from his terminal whether the message reached the relay. I needed a way to break the connection at a particular point in the exchange.
+
+I put a [test socket](/Vayu/tests/terminal/interrupted.rs) between the clients and the local relay. On the first attempt I stopped Bell's message. On the second I let it through and kept the relay's reply. I compared the two messages before passing the second one on. Here, `3` is the [frame type](/Vayu/src/relay/frame.rs) for an encrypted message.
+
+```rust
+let retry = frame(&mut bell, 3)?;
+assert_eq!(retry, original);
+relay.write_all(&retry)?;
+```
+
+The encrypted bytes matched. Watson saw “Did you get this?” once. I then stopped his receipt. When I reopened both clients, Bell got his confirmation and the next line Watson saw was “Still there?”.
+
+I've recorded the [results for O06 to O10](/docs/project/testing/README.md#milestone-3-delayed-delivery). I kept the relay running on the same machine throughout this exchange. I still need to test Vayu across separate networks.
