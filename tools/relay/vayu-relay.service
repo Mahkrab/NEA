@@ -1,0 +1,13 @@
+[Unit]
+Description=Vayu encrypted message relay
+
+[Service]
+ExecStart=%h/.local/opt/vayu-relay/vayu relay --port 7000
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=default.target

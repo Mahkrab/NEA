@@ -97,7 +97,15 @@ Old keys must be removed when no longer needed. Encryption does not prevent rest
 
 ## Application components
 
-I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections are still proposed.
+For local tests I run both clients and the relay on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback.
+
+### Reaching the relay from another network
+
+I use a Raspberry Pi for the permanent relay. I can keep Vayu listening on `127.0.0.1:7000` because [Tor on the Pi](https://community.torproject.org/onion-services/setup/) forwards connections from the onion service to that local socket. I don't need to open port 7000 on the router.
+
+I run [Tor](/tools/relay/vayu-onion.service) and [Vayu](/tools/relay/vayu-relay.service) separately. Tor keeps the private key for the onion address on the Pi. I can restart Tor without losing Vayu's queue. Restarting Vayu itself still clears it.
+
+The Rust client currently connects to a local relay. For remote use I'll have it pass the checked onion address to the separately installed Tor service on the client's machine. If that fails, the client must stop the connection.
 
 ### Responsibilities
 
@@ -106,7 +114,7 @@ I run one relay process and two client processes on the same machine. Each clien
 | Command-line client | Create or open a profile, add and verify a contact, connect, send text and display received messages or errors. |
 | Profile store | Protect each client's identity keys, contact records and MLS conversation state. |
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
-| Local relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
+| Relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
 
 Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
 
