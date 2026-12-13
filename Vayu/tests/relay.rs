@@ -149,34 +149,47 @@ fn rejects_malformed_and_oversized_input() -> Result<()> {
     Ok(())
 }
 
-/// ### Keep the sender online and resolve the same address when the owner returns
+/// ### Deliver only the authenticated mailbox's backlog, ahead of new traffic
 #[test]
-fn queues_while_offline_and_forwards_new_messages_to_the_current_owner() -> Result<()> {
+fn reconnect_collects_in_order_and_keeps_unconfirmed_copies() -> Result<()> {
     let relay = LocalRelay::start()?;
     let (mut sender, _) = raw_client(&relay, 1)?;
     let (mut recipient, mailbox) = raw_client(&relay, 2)?;
     recipient.shutdown(Shutdown::Write)?;
     // EOF follows removal, so the next submission cannot race the disconnect.
     assert_eq!(recipient.read(&mut [0])?, 0);
-    let (mut other, other_mailbox) = raw_client(&relay, 3)?;
 
-    sender.write_all(&message_frame(mailbox, b"offline"))?;
+    let first = message_frame(mailbox, b"first");
+    let other = message_frame(login::address(3), b"other mailbox");
+    let second = message_frame(mailbox, b"second");
     let mut response = [0; 6];
-    sender.read_exact(&mut response)?;
-    assert_eq!(response, wire_header(2, 4, 12));
-
-    let (mut replacement, address) = raw_client(&relay, 2)?;
-    assert_eq!(address, mailbox);
-    // Logging in alone does not request collection of the queued message.
-    for (destination, client) in [(mailbox, &mut replacement), (other_mailbox, &mut other)] {
-        let submission = message_frame(destination, b"online");
-        sender.write_all(&submission)?;
+    for frame in [&first, &other, &second] {
+        sender.write_all(frame)?;
         sender.read_exact(&mut response)?;
-        assert_eq!(response, wire_header(2, 4, 4));
-        let mut delivery = vec![0; submission.len()];
-        client.read_exact(&mut delivery)?;
-        assert_eq!(delivery, submission);
+        assert_eq!(response, wire_header(2, 4, 12));
     }
+
+    let (mut owner, address) = raw_client(&relay, 2)?;
+    assert_eq!(address, mailbox);
+    // Submit before reading anything after registration.
+    let live = message_frame(mailbox, b"live");
+    sender.write_all(&live)?;
+    sender.read_exact(&mut response)?;
+    assert_eq!(response, wire_header(2, 4, 4));
+    let (mut neighbour, _) = raw_client(&relay, 3)?;
+    for (client, expected) in [(&mut owner, [first.as_slice(), &second, &live].concat()), (&mut neighbour, other)] {
+        client.shutdown(Shutdown::Write)?;
+        let mut received = Vec::new();
+        client.read_to_end(&mut received)?;
+        assert_eq!(received, expected);
+    }
+
+    // Receiving bytes is not an acknowledgement. The live frame was never queued.
+    let (mut again, _) = raw_client(&relay, 2)?;
+    again.shutdown(Shutdown::Write)?;
+    let mut received = Vec::new();
+    again.read_to_end(&mut received)?;
+    assert_eq!(received, [first, second].concat());
     Ok(())
 }
 
@@ -201,6 +214,9 @@ fn full_mailbox_does_not_close_the_connection() -> Result<()> {
     sender.submit(mailbox, PayloadKind::Message, &[64])?;
     assert!(matches!(sender.next_event(), Err(Error::RelayQueueFull)));
     let mut recipient = RelayConnection::connect(relay.port(), &watson)?;
+    for byte in 0..64 {
+        assert_eq!(recipient.next_event()?, RelayEvent::Delivery { kind: PayloadKind::Message, bytes: vec![byte] });
+    }
     deliver(&mut sender, &mut recipient, PayloadKind::Message, &[65])?;
 
     drop(relay);

@@ -5,6 +5,7 @@
 mod tests;
 
 use std::{
+    sync::Arc,
     collections::VecDeque,
     time::{Duration, Instant},
 };
@@ -15,7 +16,7 @@ use crate::profile::MailboxAddress;
 const RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// ### Maximum number of waiting messages for one destination
-const MAILBOX_LIMIT: usize = 64;
+pub const MAILBOX_LIMIT: usize = 64;
 
 /// ### Bound the number of entries even for very small submissions
 const MESSAGE_LIMIT: usize = 1024;
@@ -24,16 +25,29 @@ const MESSAGE_LIMIT: usize = 1024;
 const BYTE_LIMIT: usize = 16 * 1024 * 1024;
 
 /// ### One application frame held without inspecting its contents
-struct Message {
+pub(super) struct Message {
     mailbox: MailboxAddress,
     accepted_at: Instant,
     bytes: Vec<u8>,
 }
 
+impl Message {
+    /// ### Check the lifetime again just before writing to a reconnecting client
+    ///
+    /// An earlier write may have blocked long enough for this message to expire.
+    ///
+    /// #### Arguments
+    ///
+    /// * `now` - Relay time when the payload is needed
+    pub(super) fn payload_at(&self, now: Instant) -> Option<&[u8]> {
+        (now.duration_since(self.accepted_at) < RETENTION).then_some(&self.bytes)
+    }
+}
+
 /// ### Share one queue across mailboxes so the oldest message always expires first
 #[derive(Default)]
 pub(super) struct Queue {
-    messages: VecDeque<Message>,
+    messages: VecDeque<Arc<Message>>,
     payload_bytes: usize,
 }
 
@@ -60,8 +74,26 @@ impl Queue {
         }
 
         self.payload_bytes += bytes.len();
-        self.messages.push_back(Message { mailbox, accepted_at: now, bytes });
+        self.messages.push_back(Arc::new(Message { mailbox, accepted_at: now, bytes }));
         true
+    }
+
+    /// ### Select one owner's messages in acceptance order without removing them
+    ///
+    /// Sharing the entries lets the worker release the registry lock before any
+    /// socket writes. A disconnect part way through leaves the originals queued.
+    ///
+    /// #### Arguments
+    ///
+    /// * `owner` - Mailbox authenticated on the new connection
+    /// * `now` - Relay time at registration
+    pub(super) fn waiting(&mut self, owner: MailboxAddress, now: Instant) -> Vec<Arc<Message>> {
+        self.expire(now);
+        self.messages
+            .iter()
+            .filter(|message| message.mailbox == owner)
+            .cloned()
+            .collect()
     }
 
     /// ### Release expired payloads and their share of the byte allowance
@@ -71,7 +103,7 @@ impl Queue {
     /// * `now` - Relay time to check against the original acceptance times
     pub(super) fn expire(&mut self, now: Instant) {
         while let Some(oldest) = self.messages.front()
-            && now.duration_since(oldest.accepted_at) >= RETENTION
+            && oldest.payload_at(now).is_none()
         {
             self.payload_bytes -= oldest.bytes.len();
             self.messages.pop_front();

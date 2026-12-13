@@ -178,7 +178,7 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
     Ok(())
 }
 
-/// ### Publish the connection only after checking the proof
+/// ### Register the authenticated owner and send waiting messages before live traffic
 ///
 /// #### Arguments
 ///
@@ -190,14 +190,15 @@ fn attach(socket: TcpStream, route: Route, routes: &Arc<Routes>) -> Result<()> {
 ///
 /// * [`Error::MailboxInUse`] if the same mailbox is already live
 /// * [`Error::RelayAuthenticationFailed`] if login fails or shutdown removed the socket
-/// * Login and socket errors if issuing the challenge or confirming registration fails
+/// * Login or socket errors if the proof exchange, registration or collection fails
 fn register(peer: &Peer, route: Route, routes: &Routes) -> Result<()> {
     let mailbox = login::authenticate(&peer.socket)?;
     peer.socket.set_read_timeout(None).map_err(Error::RelayIo)?;
 
-    // Reserve the first write so a delivery cannot overtake the registration.
+    // A sender can find this route as soon as we release the registry. Reserve
+    // this socket's writer first so live traffic waits behind the entire queue.
     let _writer = peer.writer.lock().unwrap();
-    {
+    let waiting = {
         let mut registry = routes.lock().unwrap();
         if registry.mailboxes.contains_key(&mailbox) {
             return Err(Error::MailboxInUse);
@@ -205,11 +206,16 @@ fn register(peer: &Peer, route: Route, routes: &Routes) -> Result<()> {
         let connection = registry.connections.get_mut(&route).ok_or(Error::RelayAuthenticationFailed)?;
         connection.mailbox = Some(mailbox);
         registry.mailboxes.insert(mailbox, route);
+        registry.queue.waiting(mailbox, Instant::now())
+    };
+
+    peer.write_locked(Kind::Registered, &[])?;
+    for message in waiting {
+        if let Some(bytes) = message.payload_at(Instant::now()) {
+            peer.write_locked(Kind::Payload(PayloadKind::Message, mailbox), bytes)?;
+        }
     }
-    frame::write(&peer.socket, Kind::Registered, &[]).inspect_err(|_| {
-        // A waiting sender must not write after a partial registration.
-        let _ = peer.socket.shutdown(Shutdown::Both);
-    })
+    Ok(())
 }
 
 /// ### Remove a route before closing its socket
@@ -304,11 +310,23 @@ impl Peer {
     /// * [`Error::RelayIo`] if the socket write fails
     fn write(&self, kind: Kind, bytes: &[u8]) -> Result<()> {
         let _writer = self.writer.lock().unwrap();
-        let result = frame::write(&self.socket, kind, bytes);
-        if result.is_err() {
-            // A partial write leaves the stream out of sync.
+        self.write_locked(kind, bytes)
+    }
+
+    /// ### Write one frame while the caller holds the socket's writer lock
+    ///
+    /// #### Arguments
+    ///
+    /// * `kind` - Wire frame kind
+    /// * `bytes` - Payload to send
+    ///
+    /// #### Errors
+    ///
+    /// * Frame validation errors or [`Error::RelayIo`] close the socket before
+    ///   another writer can append to a partial frame
+    fn write_locked(&self, kind: Kind, bytes: &[u8]) -> Result<()> {
+        frame::write(&self.socket, kind, bytes).inspect_err(|_| {
             let _ = self.socket.shutdown(Shutdown::Both);
-        }
-        result
+        })
     }
 }

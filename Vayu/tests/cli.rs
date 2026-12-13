@@ -341,7 +341,7 @@ mod terminal {
         bell.line("/quit");
         bell.exit(true);
         watson.line("While offline");
-        watson.until("Relay queued the message in memory. Collection is not available yet.");
+        watson.until("Relay queued the message in memory. Recipient confirmation is unavailable.");
         let mut incorrect = Terminal::client(&bell_path, &port);
         incorrect.hidden("Profile passphrase: ", "deliberately wrong");
         let rejected = incorrect.until("Could not unlock the profile. Check its passphrase and file");
@@ -352,8 +352,8 @@ mod terminal {
         bell.hidden("Profile passphrase: ", PASSPHRASE);
         assert!(!bell.until("Resumed conversation with Watson.").contains(PASSPHRASE));
         watson.line("Still here.");
-        let received = bell.until("Watson: Still here.");
-        assert!(!received.contains("Watson: While offline"));
+        bell.until("Watson: While offline");
+        bell.until("Watson: Still here.");
         bell.line("/send /hello again");
         watson.until("Bell: /hello again");
         let (_, reopened_fingerprint) = bell.share();

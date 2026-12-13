@@ -31,7 +31,8 @@ Use --profile DIRECTORY for a separate identity. Both commands default to port 7
 The relay listens on IPv4 loopback and runs until Ctrl-C.
 
 Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
-Once connected, type /help for commands. Both clients must be online to start a chat.
+Reconnecting collects waiting messages automatically. Both clients must be online to start a chat.
+Once connected, type /help for commands.
 ";
 
 type Result<T> = std::result::Result<T, CliError>;

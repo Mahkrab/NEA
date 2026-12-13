@@ -49,9 +49,10 @@ fn both_clients_resume_and_reset_clears_the_selection() {
     assert!(startup.contains("Resumed conversation with Bell."));
     // Resuming a local conversation says nothing about the other client's availability.
     watson.line("Is Bell online?");
-    watson.until("Relay queued the message in memory. Collection is not available yet.");
+    watson.until("Relay queued the message in memory. Recipient confirmation is unavailable.");
     let (mut bell, startup) = reopen(&bell_path, &port);
     assert!(startup.contains("Resumed conversation with Watson."));
+    bell.until("Watson: Is Bell online?");
     bell.line("Back online");
     watson.until("Bell: Back online");
     watson.line("/send Welcome back");
@@ -122,5 +123,48 @@ fn older_chat_needs_one_signed_invitation() -> vayu::Result<()> {
     assert!(startup.contains("Resumed conversation with Watson."));
     bell.line("Address saved");
     watson.until("Bell: Address saved");
+    Ok(())
+}
+
+/// ### Collect a full mailbox after the sender exits and reject a damaged message
+#[test]
+fn offline_messages_arrive_when_only_the_recipient_is_running() -> vayu::Result<()> {
+    use vayu::{
+        invitation::Invitation,
+        relay::{MAILBOX_LIMIT, PayloadKind, RelayConnection, RelayEvent},
+    };
+
+    let root = tempfile::tempdir()?;
+    let watson_path = root.path().join("watson");
+    let (_relay, port) = relay();
+    {
+        let mut bell = Profile::create(&root.path().join("bell"), PASSPHRASE)?;
+        let mut watson = Profile::create(&watson_path, PASSPHRASE)?;
+        let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
+        bell.verify_invitation("Watson", &invitation)?;
+        watson.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
+        let welcome = bell.invite("Watson", invitation.key_package())?;
+        watson.join("Bell", &welcome)?;
+        drop(watson);
+
+        let mut sender = RelayConnection::connect(port.parse().unwrap(), &bell)?;
+        for index in 0..MAILBOX_LIMIT {
+            let mut bytes = bell.encrypt_for("Watson", &format!("Offline message [{index}]"))?;
+            if index == 0 {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            sender.submit(invitation.mailbox_address(), PayloadKind::Message, &bytes)?;
+            assert_eq!(sender.next_event()?, RelayEvent::Queued);
+        }
+    }
+
+    // The relay is the only process left with a copy of these frames.
+    let (mut watson, _) = reopen(&watson_path, &port);
+    let output = watson.until(&format!("Bell: Offline message [{}]", MAILBOX_LIMIT - 1));
+    assert!(output.contains("Incoming payload rejected:"));
+    assert!(!output.contains("Offline message [0]"));
+    let received: Vec<_> = output.lines().filter(|line| line.starts_with("Bell: ")).collect();
+    let expected: Vec<_> = (1..MAILBOX_LIMIT).map(|i| format!("Bell: Offline message [{i}]")).collect();
+    assert_eq!(received, expected);
     Ok(())
 }

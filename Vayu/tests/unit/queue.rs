@@ -38,10 +38,11 @@ fn preserves_ciphertext_and_destination() -> crate::Result<()> {
     assert!(queue.try_push(bell.mailbox_address(), watson.encrypt("For Bell")?, now));
     assert!(queue.try_push(address, second.clone(), now));
 
-    let mut waiting = queue.messages.iter().filter(|message| message.mailbox == address);
+    let mut waiting = queue.waiting(address, now).into_iter();
     for (expected, text) in [(first, "First message"), (second, "Second message")] {
-        let stored = &waiting.next().unwrap().bytes;
-        assert_eq!(stored, &expected);
+        let message = waiting.next().unwrap();
+        let stored = message.payload_at(now).unwrap();
+        assert_eq!(stored, expected);
         assert_eq!(watson.receive(stored)?, text);
     }
     assert!(waiting.next().is_none());
@@ -107,4 +108,27 @@ fn relay_limits_apply_across_mailboxes() {
         assert!(queue.try_push(mailbox(255), vec![1], now + RETENTION));
         assert_eq!(queue.payload_bytes, 1);
     }
+}
+
+/// ### Recheck expiry between writes even if collection began before the deadline
+#[test]
+fn collection_preserves_the_original_deadline() {
+    let mut queue = Queue::default();
+    let address = mailbox(1);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(14 * 86_400);
+    let before = deadline - Duration::from_nanos(1);
+    assert!(queue.try_push(address, vec![1], start));
+    assert!(queue.try_push(address, vec![2], start + Duration::from_secs(1)));
+
+    let waiting = queue.waiting(address, before);
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(waiting[0].payload_at(before), Some([1].as_slice()));
+    assert!(waiting[0].payload_at(deadline).is_none());
+    assert_eq!(waiting[1].payload_at(deadline), Some([2].as_slice()));
+
+    let again = queue.waiting(address, deadline);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].bytes, [2]);
+    assert_eq!(queue.payload_bytes, 1);
 }

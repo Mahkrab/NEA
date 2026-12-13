@@ -22,7 +22,7 @@ flowchart LR
     end
     encrypt -->|"Encrypted envelope"| route
     route -->|"Online delivery"| decrypt
-    queue -.->|"Proposed collection on reconnect"| decrypt
+    queue -->|"Collect on reconnect"| decrypt
 ```
 
 Envelopes will carry ciphertext, routing details, delivery identifiers and expiry. The clients will authenticate the fields they rely on, subject to the envelope design described below. Private keys and readable messages will stay on clients.
@@ -73,6 +73,7 @@ sequenceDiagram
     R->>R: Check the proof and whether the mailbox is free
     alt Valid proof and mailbox free
         R->>W: Confirm mailbox registration
+        R->>W: Send any waiting messages in order
     else Invalid proof or mailbox already connected
         R-->>W: Refuse the new connection
     end
@@ -82,7 +83,7 @@ I give the client five seconds to answer. The client does this automatically onc
 
 I keep the challenges and live connections in memory. I allow one connection per mailbox so opening a second copy of a profile can't interrupt the first session. Disconnecting frees the mailbox. Restarting the relay clears the whole list.
 
-This check assumes I started the intended local relay. It proves control of a mailbox to that relay. The client still has no way to verify the relay's identity. I'll use the authenticated connection to restrict collection and acknowledgement to the mailbox owner for [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
+This check assumes I started the intended local relay. It proves control of a mailbox to that relay. The client still has no way to verify the relay's identity. I use the authenticated address to decide which messages to return. I plan to use the same check for acknowledgements as part of [O10](/docs/project/analysis/README.md#objectives-and-success-criteria).
 
 ## Client storage
 
@@ -96,7 +97,7 @@ Old keys must be removed when no longer needed. Encryption does not prevent rest
 
 ## Application components
 
-I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections and collection of queued messages are proposed.
+I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections are still proposed.
 
 ### Responsibilities
 
@@ -105,7 +106,7 @@ I run one relay process and two client processes on the same machine. Each clien
 | Command-line client | Create or open a profile, add and verify a contact, connect, send text and display received messages or errors. |
 | Profile store | Protect each client's identity keys, contact records and MLS conversation state. |
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
-| Local relay | Check mailbox ownership, forward live messages and queue encrypted messages for offline mailboxes. It has no client private keys. |
+| Local relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
 
 Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
 
@@ -140,7 +141,7 @@ Once both clients have added the other contact, Bell runs `/chat`. Watson waits 
 
 When I reopen Watson's profile, Vayu proves ownership of his mailbox to the relay again. It then looks up the contact attached to his saved conversation. If Bell's key is still verified and his mailbox address is available, I see `Resumed conversation with Bell.` and can type my reply straight away.
 
-I only need the single-use key package to start a conversation. Once both clients have joined, their profiles hold the MLS state they need to continue. Resuming the chat tells me which conversation I've opened. Bell could still be offline.
+I only need the single-use key package to start a conversation. Once both clients have joined, their profiles hold the MLS state they need to continue. If Bell sent a message while Watson was offline, it appears in the terminal automatically. Bell can already have closed Vayu by then.
 
 If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes the local conversation but keeps the verified contacts.
 
@@ -217,20 +218,28 @@ The protected profile needs the identity signing key, verified contact keys, pri
 - Change an encrypted message and attempt to process it as an unrelated client. Both attempts must be rejected without displaying the message.
 - Replace a previously verified contact key and confirm sending is blocked until the user verifies the replacement.
 - Reopen a profile using the correct passphrase and continue a conversation. Check that an incorrect passphrase fails and leaves the profile intact.
-- Disconnect the recipient and check that the sender sees a queue confirmation. Stop the relay separately and check that the client reports the lost connection.
+- Disconnect the recipient, send a message and wait for the relay to confirm it has queued it. Close the sender and check that the recipient sees the text on reconnecting. Check a lost relay connection separately.
 
 
 ## Offline delivery
 
 If Watson closes Vayu after starting a chat, Bell can still send him a message. I keep the encrypted bytes, Watson's mailbox address and the time the relay accepted them. The relay uses the frame type to decide what to queue. Only Watson's client can check whether the contents belong to their chat.
 
-I chose **14 days** so Watson can be away for up to two weeks. I use the relay's own clock to measure elapsed time. As every message has the same lifetime, the oldest one expires first. The relay checks for expired messages before adding another and once a second while idle.
+I chose **14 days** so Watson can be away for up to two weeks. I use the relay's own clock to measure elapsed time. As every message has the same lifetime, the oldest one expires first. The relay checks for expired messages before adding or collecting them and once a second while idle.
 
 I allow **64 messages per mailbox**. At 64 KiB per frame, one destination can take up to 4 MiB. Across the relay I allow **1,024 messages or 16 MiB of payloads**, whichever fills up first. That leaves room for other mailboxes and puts a limit on the number of small messages I have to check. These are starting limits for the local relay. Anyone with a valid login and Watson's address could still fill his allowance.
 
-### Proposed collection and receipts
+### Collecting messages on reconnect
 
-I still need a way for Watson to collect the messages. I plan to use his authenticated connection to fetch them in order, checking for expiry before returning any bytes. The relay will keep each copy until Watson confirms receipt or its 14 days are up. If a reply goes missing, I want to be able to retry the same message without showing it twice.
+Watson already has to prove which mailbox he owns when he logs in. I use that address to select his waiting messages, so there's no command where he can ask for somebody else's mail.
+
+I want a message Bell sends just as Watson reconnects to arrive after the ones he sent earlier. The relay registers Watson and selects his messages together. It then sends the login confirmation followed by the waiting messages, oldest first. Only Watson's connection has to wait for those writes. I check the time again before sending each message in case it expired while the relay was busy sending the previous one.
+
+Watson's client checks each message with OpenMLS in the same way as a live message. If the connection breaks halfway through, the relay still has the originals. At the moment that also means it will send them again on the next login, even if Watson has already received them.
+
+### Proposed receipts and retries
+
+I plan to give each message an identifier so Watson's client can confirm exactly which message it accepted. The relay can then remove that copy. If the confirmation goes missing, I want Watson to be able to confirm the same message again without seeing the text twice.
 
 ```mermaid
 sequenceDiagram
@@ -241,7 +250,7 @@ sequenceDiagram
     A->>R: Submit encrypted envelope
     R-->>A: Confirm queue acceptance
     Note over R,B: Recipient is offline#59; relay retains ciphertext until expiry
-    B->>R: Reconnect and authenticate a poll
+    B->>R: Reconnect and prove mailbox ownership
     R-->>B: Return queued envelope
     B->>B: Verify, decrypt and accept#59; suppress duplicates
     B->>R: Authenticate acknowledgement

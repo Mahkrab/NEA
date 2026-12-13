@@ -15,7 +15,7 @@ use vayu::{
     Error, Result as VayuResult,
     invitation::Invitation,
     profile::{Profile, ContactStatus, fingerprint},
-    relay::{PayloadKind, RelayConnection},
+    relay::{MAILBOX_LIMIT, PayloadKind, RelayConnection},
 };
 
 use peer::Peer;
@@ -37,7 +37,7 @@ Compare fingerprints in person or through an already trusted channel.
 Type a message on its own line. Use /send TEXT for text beginning with a slash.
 Unlocking your profile resumes your saved chat when the contact has a verified mailbox.
 Both clients must be online to start a chat. The relay can queue messages in memory
-for up to 14 days. Collection is not available yet. Stopping the relay clears the queue.";
+for up to 14 days. Reconnecting collects them automatically. Stopping the relay clears the queue.";
 
 /// ### Maximum UTF-8 message length in bytes
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
@@ -82,7 +82,9 @@ struct Session {
 ///
 /// * Terminal, profile or relay errors end the session
 pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
-    let (events, input) = mpsc::sync_channel(32);
+    // Leave room for a full mailbox alongside normal events. An immediate reply
+    // may have to wait for the reader to pass all queued messages to this channel.
+    let (events, input) = mpsc::sync_channel(MAILBOX_LIMIT + 32);
     let link = Link::start(connection, events.clone()).map_err(CliError::RelayLost)?;
     thread::Builder::new().name("vayu-input".into()).spawn(move || {
         loop {
@@ -313,7 +315,9 @@ impl Session {
         let encrypted = self.profile.encrypt_for(name, text)?;
         match self.link.forward(mailbox, PayloadKind::Message, &encrypted)? {
             Submission::Forwarded => println!("Relay accepted for forwarding. Recipient confirmation is unavailable."),
-            Submission::Queued => println!("Relay queued the message in memory. Collection is not available yet."),
+            Submission::Queued => {
+                println!("Relay queued the message in memory. Recipient confirmation is unavailable.")
+            }
         }
         Ok(())
     }

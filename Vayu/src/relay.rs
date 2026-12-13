@@ -24,6 +24,7 @@ use crate::{
 };
 use frame::Kind;
 
+pub use queue::MAILBOX_LIMIT;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
 
@@ -46,7 +47,7 @@ pub enum RelayEvent {
     Accepted,
     /// The relay stored the message in memory for an offline mailbox.
     Queued,
-    /// The relay forwarded a payload addressed to this connection.
+    /// A waiting or live payload addressed to this connection.
     Delivery {
         /// Unauthenticated dispatch hint. The profile checks the actual MLS type.
         kind: PayloadKind,
@@ -64,6 +65,9 @@ pub struct RelayConnection {
 /// ### Connect to the relay and exchange framed payloads
 impl RelayConnection {
     /// ### Prove ownership of the profile's mailbox on a new loopback connection
+    ///
+    /// Read waiting messages with [`Self::next_event`]. They arrive in acceptance
+    /// order before live traffic. Collection alone leaves them on the relay.
     ///
     /// #### Arguments
     ///

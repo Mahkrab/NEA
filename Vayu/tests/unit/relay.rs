@@ -100,15 +100,16 @@ fn mailbox_owner_reconnects_after_rejected_claims() -> Result<()> {
     owner.shutdown(Shutdown::Write)?;
     assert_eq!(owner.read(&mut [0])?, 0);
     drop(watson);
+    let offline = bell.encrypt_for("Watson", "While offline")?;
+    sender.submit(mailbox, PayloadKind::Message, &offline)?;
+    assert_eq!(sender.next_event()?, RelayEvent::Queued);
+
     check_wrong_owner(&relay, mailbox, &third)?;
     // Check that the very same profile can log in under its own address.
     let mut third_connection = RelayConnection::connect(relay.port(), &third)?;
     let (replay, fresh) = challenge(&relay)?;
     assert_ne!(fresh, original);
     expect_rejection(replay, &accepted_proof)?;
-    let offline = bell.encrypt_for("Watson", "While offline")?;
-    sender.submit(mailbox, PayloadKind::Message, &offline)?;
-    assert_eq!(sender.next_event()?, RelayEvent::Queued);
 
     // Keep Bell connected and use his original saved address for the reopened profile.
     let mut watson = Profile::open(&watson_path, passphrase)?;
@@ -116,10 +117,13 @@ fn mailbox_owner_reconnects_after_rejected_claims() -> Result<()> {
     let message = bell.encrypt_for("Watson", "Back online?")?;
     sender.submit(mailbox, PayloadKind::Message, &message)?;
     assert_eq!(sender.next_event()?, RelayEvent::Accepted);
-    let RelayEvent::Delivery { kind: PayloadKind::Message, bytes } = recipient.next_event()? else {
-        panic!("expected the message to Watson");
-    };
-    assert_eq!(watson.receive(&bytes)?, "Back online?");
+    for (expected, text) in [(offline, "While offline"), (message, "Back online?")] {
+        let RelayEvent::Delivery { kind: PayloadKind::Message, bytes } = recipient.next_event()? else {
+            panic!("expected the message to Watson");
+        };
+        assert_eq!(bytes, expected);
+        assert_eq!(watson.receive(&bytes)?, text);
+    }
 
     let reply = watson.encrypt_for("Bell", "Yes, Bell.")?;
     recipient.submit(watson.contact_mailbox("Bell")?.unwrap(), PayloadKind::Message, &reply)?;
@@ -129,7 +133,7 @@ fn mailbox_owner_reconnects_after_rejected_claims() -> Result<()> {
     };
     assert_eq!(bell.receive(&bytes)?, "Yes, Bell.");
 
-    // Both deliveries have finished. Closing the write half lets us check for
+    // All deliveries have finished. Closing the write half lets us check for
     // stray bytes up to EOF without guessing how long a quiet socket should wait.
     third_connection.stream.shutdown(Shutdown::Write)?;
     assert_eq!(third_connection.stream.read(&mut [0])?, 0);
