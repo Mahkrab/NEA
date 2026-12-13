@@ -3,6 +3,8 @@
 //! The profile keeps the mailbox and MLS state. The selected invitation
 //! supplies the single-use package for starting a conversation.
 
+mod peer;
+
 use std::{
     io::{self, Write},
     sync::mpsc,
@@ -16,6 +18,7 @@ use vayu::{
     relay::{PayloadKind, RelayConnection},
 };
 
+use peer::Peer;
 use super::{
     CliError, Result,
     link::{Event, Link},
@@ -29,11 +32,11 @@ const HELP: &str = "/share       Generate a fresh invitation and show my fingerp
 /help        Show these commands.
 /quit        Close the client.
 
-Both clients use /share and /add before one uses /chat.
+For a new conversation, both clients use /share and /add before one uses /chat.
 Compare fingerprints in person or through an already trusted channel.
 Type a message on its own line. Use /send TEXT for text beginning with a slash.
-After restarting this client, use /add to select your contact again.
-A saved conversation can resume without /chat.";
+Unlocking your profile resumes your saved chat when the contact has a verified mailbox.
+Both clients must be online to exchange messages.";
 
 /// ### Maximum UTF-8 message length in bytes
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
@@ -62,7 +65,7 @@ impl Prompt {
 /// ### Profile and session-local destination, owned by the terminal thread
 struct Session {
     profile: Profile,
-    peer: Option<(String, Invitation)>,
+    peer: Option<Peer>,
     prompt: Prompt,
     link: Link,
 }
@@ -93,9 +96,7 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
 
     let mut session = Session { profile, peer: None, prompt: Prompt::Command, link };
     println!("Connected to local relay. Type /help for commands.");
-    if let Some(contact) = session.profile.conversation_contact()? {
-        println!("Saved conversation with {}. Use /add to select them again.", display(&contact));
-    }
+    session.resume()?;
     loop {
         print!("{}", session.prompt.label());
         io::stdout().flush()?;
@@ -128,6 +129,34 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
 }
 
 impl Session {
+    /// ### Resume the profile's single conversation after mailbox login
+    ///
+    /// Keep a blocked contact selected so attempts to send explain what needs
+    /// verifying. The user can still run `/add` or `/reset` in the same session.
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::Database`] if the conversation or contact cannot be read
+    fn resume(&mut self) -> VayuResult<()> {
+        let Some(name) = self.profile.conversation_contact()? else { return Ok(()) };
+        let contact = display(&name);
+        let peer = Peer::Saved(name);
+        match peer.destination(&self.profile) {
+            Ok(_) => println!("Resumed conversation with {contact}."),
+            Err(Error::InvalidMailboxAddress) => {
+                println!("Saved conversation with {contact} paused. No usable mailbox address.");
+                println!("Use /add {contact} with a fresh invitation before sending.");
+            }
+            Err(error @ (Error::ContactKeyChanged | Error::ContactUnverified)) => {
+                println!("Saved conversation with {contact} paused. {error}.");
+                println!("Use /add {contact} and check their fingerprint before sending.");
+            }
+            Err(error) => return Err(error),
+        }
+        self.peer = Some(peer);
+        Ok(())
+    }
+
     /// ### Interpret a command, message or answer to a pending prompt
     ///
     /// #### Arguments
@@ -235,7 +264,7 @@ impl Session {
     /// * `status` - Status displayed before selecting the peer
     fn select(&mut self, name: String, invitation: Invitation, status: &str) {
         println!("{status}. Selected {}.", display(&name));
-        self.peer = Some((name, invitation));
+        self.peer = Some(Peer::Invited(name, invitation));
     }
 
     /// ### Create the group and send its Welcome through the relay
@@ -244,7 +273,7 @@ impl Session {
     ///
     /// * Contact verification, group creation or relay errors prevent successful setup
     fn chat(&mut self) -> VayuResult<()> {
-        let (name, invitation) = verified_peer(&self.profile, self.peer.as_ref())?;
+        let (name, invitation) = self.peer.as_ref().ok_or(Error::ContactUnverified)?.invitation(&self.profile)?;
         let result = self.profile.invite_with(name, invitation.key_package(), |welcome| {
             match self.link.forward(invitation.mailbox_address(), PayloadKind::Welcome, &welcome) {
                 // An explicit rejection leaves the local group uncreated. If the reply
@@ -275,10 +304,10 @@ impl Session {
             println!("Message is too long (maximum {MAX_MESSAGE_BYTES} UTF-8 bytes).");
             return Ok(());
         }
-        let (name, invitation) = verified_peer(&self.profile, self.peer.as_ref())?;
+        let peer = self.peer.as_ref().ok_or(Error::NoActiveConversation)?;
+        let (name, mailbox) = peer.destination(&self.profile)?;
         let encrypted = self.profile.encrypt_for(name, text)?;
-        self.link
-            .forward(invitation.mailbox_address(), PayloadKind::Message, &encrypted)?;
+        self.link.forward(mailbox, PayloadKind::Message, &encrypted)?;
         println!("Relay accepted for forwarding. Recipient confirmation is unavailable.");
         Ok(())
     }
@@ -296,7 +325,7 @@ impl Session {
     fn delivery(&mut self, kind: PayloadKind, bytes: &[u8]) -> VayuResult<()> {
         match kind {
             PayloadKind::Welcome => {
-                let (name, _) = verified_peer(&self.profile, self.peer.as_ref())?;
+                let (name, _) = self.peer.as_ref().ok_or(Error::ContactUnverified)?.invitation(&self.profile)?;
                 self.profile.join(name, bytes)?;
                 println!("Conversation with {} ready.", display(name));
             }
@@ -308,33 +337,6 @@ impl Session {
         }
         Ok(())
     }
-}
-
-/// ### Require that the selected invitation still agrees with the stored pin
-///
-/// #### Arguments
-///
-/// * `profile` - Unlocked profile containing the trusted contact pin
-/// * `peer` - Selected contact and invitation, if any
-///
-/// #### Errors
-///
-/// * `Error::ContactUnverified` if no peer or trusted key is available
-/// * `Error::ContactKeyChanged` if the invitation no longer matches the pin
-/// * `Error::MailboxChanged` if the selected address differs from the saved mailbox
-/// * Database errors prevent reading the pin
-fn verified_peer<'a>(
-    profile: &Profile,
-    peer: Option<&'a (String, Invitation)>,
-) -> VayuResult<(&'a str, &'a Invitation)> {
-    let (name, invitation) = peer.ok_or(Error::ContactUnverified)?;
-    if profile.verified_contact_key(name)? != invitation.public_key() {
-        return Err(Error::ContactKeyChanged);
-    }
-    if profile.contact_mailbox(name)? != Some(invitation.mailbox_address()) {
-        return Err(Error::MailboxChanged);
-    }
-    Ok((name, invitation))
 }
 
 /// ### Render terminal control characters as text

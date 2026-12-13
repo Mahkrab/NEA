@@ -68,3 +68,23 @@ In the [terminal test](/Vayu/tests/cli.rs), I closed Watson's client just before
 I then [restarted the relay](/Vayu/tests/mailbox.rs) and connected the two profiles in reverse order. Bell now had Watson's old connection number. I sent `Welcome back` using the address saved in Bell's profile and Watson decrypted it.
 
 The [relay tests](/Vayu/tests/relay.rs) also checked that a message sent while the recipient was offline didn't turn up later. I still have to select the contact with `/add` on the client I restart. Next I'll have it pick up the saved conversation itself.
+
+## Phase 4: picking up a saved chat
+
+I could reopen Bell's profile and see that he had a conversation with Watson, but I still had to paste Watson's invitation before Bell could reply. The problem was in the [CLI](/Vayu/src/cli/session.rs). It expected an invitation every time I sent a message, even though I'd already saved Watson's address.
+
+I gave the [selected contact](/Vayu/src/cli/session/peer.rs) two possible states. A new invitation gives me the key package for `/chat`. For a saved conversation, I only need the contact's name to look up their verified mailbox. Both use the same code to send a message.
+
+```rust
+let (name, mailbox) = peer.destination(&self.profile)?;
+let encrypted = self.profile.encrypt_for(name, text)?;
+self.link.forward(mailbox, PayloadKind::Message, &encrypted)?;
+```
+
+### What I checked
+
+I [closed both clients and the relay](/Vayu/tests/terminal/resume.rs), then started the relay and opened Watson's profile first. Vayu showed `Resumed conversation with Bell.` When I tried to send a message, it told me Bell was offline. Once I opened Bell's profile, I could send messages both ways without running `/share`, `/add` or `/chat` again.
+
+I also reopened a chat with a [key change warning](/Vayu/tests/cli.rs). When I tried to send a message, Vayu asked me to check the key again. With an older contact whose address was missing, I used `/add` once and the next restart picked up the same conversation.
+
+If the relay stops, I still have to restart the client. Messages sent while the recipient is offline aren't queued.

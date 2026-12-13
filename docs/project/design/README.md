@@ -136,7 +136,13 @@ Both clients run `/share` and exchange their invitation lines. Bell enters `/add
 
 Once both clients have added the other contact, Bell runs `/chat`. Watson waits for the client to report that the conversation is ready. Then both can type a message and press Enter. `/help` lists the commands, `/send TEXT` handles messages starting with a slash, and `/quit` closes the client.
 
-If Watson restarts Vayu, Bell can keep sending to the same address once Watson is back online. Watson still has to select Bell with `/add` before replying. He can use Bell's original invitation if it's still valid. He doesn't have to start another conversation with `/chat`.
+### Reopening a conversation
+
+When I reopen Watson's profile, Vayu proves ownership of his mailbox to the relay again. It then looks up the contact attached to his saved conversation. If Bell's key is still verified and his mailbox address is available, I see `Resumed conversation with Bell.` and can type my reply straight away.
+
+I only need the single-use key package to start a conversation. Once both clients have joined, their profiles hold the MLS state they need to continue. Resuming the chat tells me which conversation I've opened. Bell could still be offline.
+
+If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes the local conversation but keeps the verified contacts.
 
 ### Contact invitation and local message envelope
 
@@ -182,7 +188,7 @@ The relay can see which mailboxes are communicating, when they send data and how
 
 ### Sending and receiving
 
-When Bell sends a message, his client checks Watson's signing key and mailbox against the saved contact. It asks OpenMLS to encrypt the text and sends the resulting bytes with Watson's address.
+Each time Bell sends a message, Vayu checks that Watson is still verified, reads his saved mailbox address and checks that he's the contact in the active conversation. It asks OpenMLS to encrypt the text and sends the resulting bytes with Watson's address.
 
 The relay looks up the address for every Welcome and message. If Watson is connected, it forwards the bytes to the socket where he proved ownership. If he's offline, it tells Bell he's unavailable and keeps Bell connected. The relay doesn't save the message for later.
 

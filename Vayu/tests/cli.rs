@@ -38,6 +38,9 @@ fn relay_reports_a_bind_failure() {
 
 #[cfg(unix)]
 mod terminal {
+    #[cfg(feature = "sqlcipher")]
+    mod resume;
+
     use std::{
         io::{Read, Write},
         path::Path,
@@ -347,10 +350,7 @@ mod terminal {
 
         let mut bell = Terminal::client(&bell_path, &port);
         bell.hidden("Profile passphrase: ", PASSPHRASE);
-        assert!(!bell.until("Saved conversation with Watson.").contains(PASSPHRASE));
-        // Watson still has Bell selected. Only the restarted client needs to reselect.
-        bell.add("Watson", &watson_invite);
-        bell.until("Contact already verified.");
+        assert!(!bell.until("Resumed conversation with Watson.").contains(PASSPHRASE));
         watson.line("Still here.");
         let received = bell.until("Watson: Still here.");
         assert!(!received.contains("Watson: While offline"));
@@ -449,7 +449,14 @@ mod terminal {
         bell.exit(true);
         let mut bell = Terminal::client(&bell_path, &port);
         bell.hidden("Profile passphrase: ", PASSPHRASE);
-        bell.until("Saved conversation with Watson.");
+        let startup = bell.until("> ");
+        assert!(startup.contains("Saved conversation with Watson paused."));
+        assert!(startup.contains("Contact key has changed and needs verification"));
+        assert!(!startup.contains("Resumed conversation"));
+        bell.line("Still blocked after restart");
+        let blocked = bell.until("> ");
+        assert!(blocked.contains("Contact key has changed and needs verification"));
+        assert!(!blocked.contains("Relay accepted"));
         // The old key still matches the stored key, so only a saved warning forces this prompt.
         let (fresh_watson, _) = watson.share();
         bell.add("Watson", &fresh_watson);

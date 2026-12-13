@@ -30,6 +30,7 @@ The client creates or opens its default profile and prompts for a hidden passphr
 Use --profile DIRECTORY for a separate identity. Both commands default to port 7000.
 The relay listens on IPv4 loopback and runs until Ctrl-C.
 
+Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Once connected, type /help for commands. Both clients must be connected.
 ";
 
