@@ -39,6 +39,8 @@ fn relay_reports_a_bind_failure() {
 #[cfg(unix)]
 mod terminal {
     #[cfg(feature = "sqlcipher")]
+    mod interrupted;
+    #[cfg(feature = "sqlcipher")]
     mod resume;
 
     use std::{
@@ -333,7 +335,7 @@ mod terminal {
         watson.until("Conversation with Bell ready.");
 
         bell.line("Tea is ready ☕");
-        bell.until("Relay accepted for forwarding. Recipient confirmation is unavailable.");
+        bell.until("Relay accepted for forwarding. Message #1 awaiting receipt.");
         watson.until("Bell: Tea is ready ☕");
         watson.line("On my way.");
         bell.until("Watson: On my way.");
@@ -341,7 +343,7 @@ mod terminal {
         bell.line("/quit");
         bell.exit(true);
         watson.line("While offline");
-        watson.until("The recipient is unavailable on the relay");
+        watson.until("Relay queued the message in memory. Message #");
         let mut incorrect = Terminal::client(&bell_path, &port);
         incorrect.hidden("Profile passphrase: ", "deliberately wrong");
         let rejected = incorrect.until("Could not unlock the profile. Check its passphrase and file");
@@ -352,8 +354,8 @@ mod terminal {
         bell.hidden("Profile passphrase: ", PASSPHRASE);
         assert!(!bell.until("Resumed conversation with Watson.").contains(PASSPHRASE));
         watson.line("Still here.");
-        let received = bell.until("Watson: Still here.");
-        assert!(!received.contains("Watson: While offline"));
+        bell.until("Watson: While offline");
+        bell.until("Watson: Still here.");
         bell.line("/send /hello again");
         watson.until("Bell: /hello again");
         let (_, reopened_fingerprint) = bell.share();

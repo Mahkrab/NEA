@@ -20,12 +20,13 @@ Demonstrate encrypted text exchange between two local clients, verify contacts a
 
 ### Milestone 3: Delay-tolerence
 
-Queue encrypted messages for offline recipients for up to 14 days after relay acceptance. Check retries, duplicates, expiry and delivery status while the relay remains running.
+Once Bell and Watson have started a chat, I want Bell to be able to send a message, close Vayu and have Watson collect it later. The relay needs to stay running as it holds the queue in memory.
 
-- Phase 1: Queue encrypted messages for offline recipients.
-- Phase 2: Collect queued messages after reconnecting.
-- Phase 3: Handle acknowledgements, retries and duplicates.
-- Phase 4: Enforce the 14-day expiry and test delivery states.
+- Phase 1: Queue encrypted messages for offline mailboxes. Limit the space they can use, expire them 14 days after acceptance and tell the sender whether the relay took the message.
+- Phase 2: Let the mailbox owner collect waiting messages in order on reconnecting, before new messages arrive. Keep each copy until receipt or expiry.
+- Phase 3: Give each message an identifier. Have the recipient confirm receipt after processing it and let the relay remove only the confirmed copy.
+- Phase 4: Retry interrupted deliveries without displaying a message twice. Show the sender when the recipient has confirmed receipt.
+- Phase 5: Check [objectives O06 to O10](/docs/project/analysis/README.md#objectives-and-success-criteria). Test a delayed exchange, the 14-day boundary, a lost reply and attempts to collect or confirm someone else's messages.
 
 ### Milestone 4: Anonymous remote messaging
 

@@ -1,5 +1,7 @@
 //! Checks profile transaction rollback and identity recovery.
 
+#[path = "delivery.rs"]
+mod delivery_tests;
 #[path = "mailbox.rs"]
 mod mailbox_tests;
 
@@ -68,13 +70,12 @@ fn failed_commit_does_not_return_plaintext_and_receive_can_retry() -> Result<()>
     let read = reader.transaction()?;
     read.query_row("SELECT count(*) FROM profile", [], |_| Ok(()))?;
     bob.connection.busy_timeout(std::time::Duration::ZERO)?;
-    let error = bob.receive(&message).expect_err("commit must fail");
     assert!(matches!(
-        error,
-        Error::Database(source) if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+        bob.receive_with_receipt(&message),
+        Err(Error::Database(source)) if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
     ));
     read.commit()?;
-    assert_eq!(bob.receive(&message)?, "After commit");
+    assert_eq!(bob.receive_with_receipt(&message)?.0.as_deref(), Some("After commit"));
     Ok(())
 }
 

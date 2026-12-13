@@ -1,4 +1,4 @@
-//! Loopback transport for forwarding MLS bytes between connected clients.
+//! Loopback transport for forwarding MLS bytes and tracking signed receipts.
 //!
 //! The relay resolves each mailbox at submission time. The address and frame
 //! kind are transport metadata. The receiving profile still checks the MLS
@@ -8,8 +8,11 @@
 #[path = "../tests/unit/relay.rs"]
 mod tests;
 
+mod confirmations;
 mod frame;
 mod login;
+mod queue;
+mod receipt;
 mod server;
 
 use std::{
@@ -23,6 +26,10 @@ use crate::{
 };
 use frame::Kind;
 
+pub(crate) use receipt::MessageId;
+pub use receipt::Receipt;
+pub use confirmations::Confirmation;
+pub use queue::MAILBOX_LIMIT;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
 
@@ -41,9 +48,13 @@ pub enum PayloadKind {
 /// ### Event read from a relay connection
 #[derive(Debug, PartialEq, Eq)]
 pub enum RelayEvent {
-    /// The relay accepted a submission for forwarding to the recipient socket.
+    /// The relay forwarded this submission or already holds its receipt.
     Accepted,
-    /// The relay forwarded a payload addressed to this connection.
+    /// The relay retained the message because live forwarding was unavailable.
+    Queued,
+    /// A signed receipt to match against the sender’s pending messages.
+    Confirmed(Confirmation),
+    /// A waiting or live payload addressed to this connection.
     Delivery {
         /// Unauthenticated dispatch hint. The profile checks the actual MLS type.
         kind: PayloadKind,
@@ -55,12 +66,15 @@ pub enum RelayEvent {
 /// ### Client-side TCP connection and its authenticated mailbox
 pub struct RelayConnection {
     stream: TcpStream,
-    mailbox: MailboxAddress,
+    session: login::Session,
 }
 
 /// ### Connect to the relay and exchange framed payloads
 impl RelayConnection {
     /// ### Prove ownership of the profile's mailbox on a new loopback connection
+    ///
+    /// Read waiting messages with [`Self::next_event`]. They arrive in acceptance
+    /// order before live traffic. Collection alone leaves them on the relay.
     ///
     /// #### Arguments
     ///
@@ -78,14 +92,14 @@ impl RelayConnection {
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let stream = TcpStream::connect_timeout(&address.into(), IO_TIMEOUT).map_err(Error::RelayIo)?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
-        login::register(&stream, profile)?;
+        let session = login::register(&stream, profile)?;
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
-        Ok(Self { stream, mailbox: profile.mailbox_address() })
+        Ok(Self { stream, session })
     }
 
     /// ### Return the public mailbox authenticated on this connection
     pub fn mailbox_address(&self) -> MailboxAddress {
-        self.mailbox
+        self.session.mailbox
     }
 
     /// ### Split an interactive connection into a sender and a blocking event reader
@@ -94,11 +108,12 @@ impl RelayConnection {
     /// socket and wakes the reader. Returns [`Error::RelayIo`] if configuration fails.
     pub fn into_live(self) -> Result<(RelaySender, RelayReader)> {
         self.stream.set_read_timeout(None).map_err(Error::RelayIo)?;
-        let reader = RelayReader { stream: self.stream.try_clone().map_err(Error::RelayIo)?, mailbox: self.mailbox };
+        let reader =
+            RelayReader { stream: self.stream.try_clone().map_err(Error::RelayIo)?, mailbox: self.session.mailbox };
         Ok((RelaySender(self), reader))
     }
 
-    /// ### Submit one payload for forwarding
+    /// ### Submit a payload for forwarding or queueing
     ///
     /// Read the relay response with [`Self::next_event`]. Deliveries from other
     /// peers may arrive before that response. Responses follow submission order.
@@ -115,7 +130,21 @@ impl RelayConnection {
     /// * [`Error::RelayFrameTooLarge`] if the payload exceeds [`MAX_PAYLOAD_BYTES`]
     /// * [`Error::RelayIo`] if writing fails. Acceptance is then unconfirmed.
     pub fn submit(&mut self, destination: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
-        let result = frame::write(&self.stream, Kind::Payload(kind, destination), bytes);
+        self.write(Kind::Payload(kind, destination), bytes)
+    }
+
+    /// ### Stop using a socket after a potentially partial write
+    ///
+    /// #### Arguments
+    ///
+    /// * `kind` - Submission or receipt
+    /// * `bytes` - Encoded frame body
+    ///
+    /// #### Errors
+    ///
+    /// * Frame validation errors or [`Error::RelayIo`] if writing fails
+    fn write(&self, kind: Kind, bytes: &[u8]) -> Result<()> {
+        let result = frame::write(&self.stream, kind, bytes);
         if matches!(result, Err(Error::RelayIo(_))) {
             let _ = self.stream.shutdown(Shutdown::Both);
         }
@@ -124,20 +153,21 @@ impl RelayConnection {
 
     /// ### Read a relay response or an incoming payload
     ///
-    /// An acceptance response confirms forwarding to the socket only. The
-    /// recipient's MLS processing happens independently.
+    /// [`RelayEvent::Accepted`] confirms forwarding or an earlier receipt and [`RelayEvent::Queued`]
+    /// confirms storage in memory. Neither confirms that the recipient processed it.
     ///
     /// #### Errors
     ///
     /// * [`Error::RelayRecipientDisconnected`] if forwarding failed because the
     ///   recipient was unavailable. The connection can still be used.
+    /// * [`Error::RelayQueueFull`] if the relay refused to store the message
     /// * [`Error::RelayIo`] if reading fails, including a timeout
     /// * [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] if a frame is rejected
     ///
-    /// Errors other than recipient unavailability close this connection. If a
+    /// Only a full queue or unavailable recipient leaves the connection usable after an error. If a
     /// response was lost, acceptance of the submission is unconfirmed.
     pub fn next_event(&mut self) -> Result<RelayEvent> {
-        next_event(&self.stream, self.mailbox)
+        next_event(&self.stream, self.session.mailbox)
     }
 }
 
@@ -191,17 +221,21 @@ impl RelayReader {
 ///
 /// * Frame errors or `Error::RelayIo` if the protocol cannot continue
 /// * `Error::RelayRecipientDisconnected` if the recipient is unavailable
+/// * `Error::RelayQueueFull` if the message did not fit in the queue
 fn next_event(stream: &TcpStream, mailbox: MailboxAddress) -> Result<RelayEvent> {
     let result = frame::read(stream).and_then(|frame| match frame.kind {
         Kind::Payload(kind, destination) if destination == mailbox => {
             Ok(RelayEvent::Delivery { kind, bytes: frame.bytes })
         }
         Kind::Accepted => Ok(RelayEvent::Accepted),
+        Kind::Confirmed => Confirmation::verify(&frame.bytes).map(RelayEvent::Confirmed),
+        Kind::Queued => Ok(RelayEvent::Queued),
+        Kind::QueueFull => Err(Error::RelayQueueFull),
         Kind::Disconnected => Err(Error::RelayRecipientDisconnected),
         Kind::TooLarge => Err(Error::RelayFrameTooLarge),
         _ => Err(Error::InvalidRelayFrame),
     });
-    if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected)) {
+    if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected | Error::RelayQueueFull)) {
         let _ = stream.shutdown(Shutdown::Both);
     }
     result

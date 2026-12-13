@@ -86,7 +86,7 @@ impl Profile {
 /// #### Errors
 ///
 /// * The trust, address and database errors from [`Profile::contact_mailbox`]
-fn contact_mailbox(db: &Connection, name: &str) -> Result<Option<MailboxAddress>> {
+pub(in crate::profile) fn contact_mailbox(db: &Connection, name: &str) -> Result<Option<MailboxAddress>> {
     let record = db
         .query_row("SELECT mailbox, needs_verification FROM contacts WHERE name = ?1", [name], |row| {
             Ok((row.get::<_, Option<Vec<u8>>>(0)?, row.get::<_, bool>(1)?))

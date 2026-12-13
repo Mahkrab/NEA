@@ -54,3 +54,25 @@ All 47 tests passed in the normal build and all 16 passed without SQLCipher. I c
 cargo test --locked --manifest-path Vayu/Cargo.toml --lib \
   mailbox_owner_reconnects_after_rejected_claims
 ```
+
+## Milestone 3: delayed delivery
+
+I used two temporary profiles on Ubuntu 24.04 under WSL2 with Rust 1.98.1 on 13 December 2026. I kept the local relay running while Bell and Watson took turns going offline. For [O10](/docs/project/analysis/README.md#objectives-and-success-criteria) I also used a third profile with its own mailbox key.
+
+| Objective | What I tried | What I observed |
+| --- | --- | --- |
+| **O06** Delayed delivery | [Send a message](/Vayu/tests/terminal/resume.rs) with Watson offline. Wait for the relay to accept it, then close Bell's client. | Watson saw “A delayed exchange” when he reopened his profile. Bell was still offline. |
+| **O07** Removal | [Advance the queue clock](/Vayu/tests/unit/queue.rs) to just before 14 days, then to the deadline. Separately, confirm just the first of two waiting messages. | Watson decrypted both messages in order with one nanosecond left. At 14 days the queue held zero bytes and even the earlier selection was unavailable. In the [receipt test](/Vayu/tests/relay/receipts.rs) only the second message remained. |
+| **O08** Delivery status | [Interrupt the send](/Vayu/tests/terminal/interrupted.rs) before the relay sees it, then lose the relay's reply on the next attempt. | Bell saw `Relay acceptance is unconfirmed.` followed on reopening by `Retry interrupted.` Neither attempt showed acceptance. A successful retry showed `Awaiting receipt.` before Watson reconnected and confirmed it. |
+| **O09** Repeated delivery | Stop Watson's receipt after his terminal displays the text. Reopen both clients. | Watson saw “Did you get this?” once across both sessions. Bell got confirmation for message #1. In a [separate test](/Vayu/tests/terminal/resume.rs), deliberately typing the same words again produced a new message and a second receipt. |
+| **O10** Mailbox ownership | [Claim Watson's mailbox](/Vayu/tests/unit/relay.rs) with a different key and replay a previous login. [Sign a receipt](/Vayu/tests/relay/receipts.rs) from a different mailbox, alter the identifier and reuse an old signature. | The third profile received no messages. Watson could still collect his. Only his valid receipt removed the intended copy. Sending it twice produced just one confirmation for Bell. |
+
+I also checked what happened when Watson couldn't decrypt a message. I changed one byte of the first of 64 encrypted messages. Watson saw the other 63 in order. When I connected again, only the damaged message was waiting.
+
+I used a controlled clock for the 14-day check. The terminal tests ran over a few seconds. Restarting the relay still clears its queue, so delivery after a restart depends on Bell reconnecting with a pending copy. A receipt tells me Watson's client processed the message. I can't tell whether he read it.
+
+I ran the [two test builds](/docs/project/testing/README.md#repeating-the-tests) separately. All 66 tests passed in the normal build and all 23 passed without SQLCipher. I can repeat the [interrupted exchange](/docs/project/development/milestones/03/README.md#phase-5-testing-an-interrupted-conversation) from the project root.
+
+```zsh
+cargo test --locked --manifest-path Vayu/Cargo.toml --test cli interrupted_exchange
+```

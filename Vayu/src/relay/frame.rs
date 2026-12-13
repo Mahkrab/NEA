@@ -3,12 +3,12 @@
 use std::io::{ErrorKind, Read, Write};
 
 use crate::{Error, Result, profile::MailboxAddress};
-use super::PayloadKind;
+use super::{PayloadKind, receipt::RECEIPT_BYTES, confirmations::CONFIRMATION_BYTES};
 
 /// ### Maximum payload size in bytes for either MLS frame type
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// ### Supported wire protocol version
-const VERSION: u8 = 3;
+const VERSION: u8 = 6;
 /// ### Version and kind shared by every frame
 const HEADER_BYTES: usize = 2;
 /// ### Destination key carried only by MLS frames
@@ -21,7 +21,7 @@ pub(super) enum Kind {
     Registered,
     /// Only MLS payloads carry a destination mailbox.
     Payload(PayloadKind, MailboxAddress),
-    /// Forwarding to the recipient socket succeeded.
+    /// Forwarding succeeded or the relay already holds a signed receipt.
     Accepted,
     /// The destination mailbox is unavailable.
     Disconnected,
@@ -37,13 +37,21 @@ pub(super) enum Kind {
     Rejected,
     /// The owner already has an active connection.
     InUse,
+    /// The relay stored the application message for an offline mailbox.
+    Queued,
+    /// The relay refused the message because a queue limit was reached.
+    QueueFull,
+    /// Recipient's message identifier and signature. No destination is supplied.
+    Receipt,
+    /// Original signed receipt and verification context returned to its sender.
+    Confirmed,
 }
 
 /// ### Decoded frame
 pub(super) struct Frame {
     /// Frame purpose, including transport control messages.
     pub kind: Kind,
-    /// Encoded MLS payload or login data, empty for status responses.
+    /// Encoded MLS payload, login data or receipt, empty for status responses.
     pub bytes: Vec<u8>,
 }
 
@@ -92,6 +100,10 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
         9 => Kind::Proof,
         10 => Kind::Rejected,
         11 => Kind::InUse,
+        12 => Kind::Queued,
+        13 => Kind::QueueFull,
+        14 => Kind::Receipt,
+        15 => Kind::Confirmed,
         _ => return Err(Error::InvalidRelayFrame),
     };
     validate(kind, payload_length)?;
@@ -129,6 +141,10 @@ pub(super) fn write(mut writer: impl Write, kind: Kind, bytes: &[u8]) -> Result<
         Kind::Proof => 9,
         Kind::Rejected => 10,
         Kind::InUse => 11,
+        Kind::Queued => 12,
+        Kind::QueueFull => 13,
+        Kind::Receipt => 14,
+        Kind::Confirmed => 15,
     };
     let header = if let Kind::Payload(_, mailbox) = kind {
         prefix[6..].copy_from_slice(mailbox.as_bytes());
@@ -161,6 +177,8 @@ fn validate(kind: Kind, payload_length: usize) -> Result<()> {
         Kind::Payload(..) => payload_length != 0,
         Kind::Challenge => payload_length == 32,
         Kind::Proof => payload_length == 32 + 64,
+        Kind::Receipt => payload_length == RECEIPT_BYTES,
+        Kind::Confirmed => payload_length == CONFIRMATION_BYTES,
         _ => payload_length == 0,
     };
     if !valid {

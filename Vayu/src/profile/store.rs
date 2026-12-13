@@ -11,7 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{Error, Result};
 
 /// ### Supported profile database schema version
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// ### JSON codec for OpenMLS database values
 #[derive(Default)]
@@ -174,7 +174,7 @@ pub(super) fn initialise(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-/// ### Finish creating or upgrading the profile before publishing its new version
+/// ### Add a mailbox and mark the profile ready for the version three upgrade
 ///
 /// #### Arguments
 ///
@@ -186,7 +186,7 @@ pub(super) fn initialise(connection: &mut Connection) -> Result<()> {
 /// * [`Error::Database`] if the mailbox or schema version cannot be saved
 pub(super) fn add_mailbox(connection: &Connection) -> Result<()> {
     super::mailbox::initialise(connection)?;
-    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    connection.pragma_update(None, "user_version", 2)?;
     Ok(())
 }
 
@@ -206,7 +206,47 @@ pub(super) fn needs_mailbox_upgrade(connection: &Connection) -> Result<bool> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         1 => Ok(true),
-        SCHEMA_VERSION => Ok(false),
+        2 | SCHEMA_VERSION => Ok(false),
         _ => Err(Error::UnsupportedProfile),
     }
+}
+
+/// ### Add delivery tracking to an unlocked version two profile
+///
+/// Both tables belong to the single conversation. Clearing or replacing its
+/// group must also retire old retries, even when the contact name is reused.
+///
+/// #### Arguments
+///
+/// * `connection` - Transaction used for profile creation or upgrade
+///
+/// #### Errors
+///
+/// * [`Error::Database`] if the migration cannot be committed by the caller
+pub(super) fn upgrade_delivery(connection: &Connection) -> Result<()> {
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    connection.execute_batch(
+        "CREATE TABLE outbox (
+            number INTEGER PRIMARY KEY AUTOINCREMENT,
+            recipient BLOB NOT NULL CHECK (length(recipient) = 32),
+            id BLOB NOT NULL UNIQUE CHECK (length(id) = 32),
+            ciphertext BLOB NOT NULL,
+            created INTEGER NOT NULL DEFAULT (unixepoch())
+        ) STRICT;
+        CREATE TABLE received (
+            id BLOB PRIMARY KEY CHECK (length(id) = 32),
+            created INTEGER NOT NULL DEFAULT (unixepoch())
+        ) STRICT;
+        CREATE INDEX received_by_time ON received(created);
+        CREATE TRIGGER retire_deliveries AFTER UPDATE OF group_id ON profile
+        WHEN OLD.group_id IS NOT NEW.group_id BEGIN
+            DELETE FROM outbox;
+            DELETE FROM received;
+        END;",
+    )?;
+    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
 }

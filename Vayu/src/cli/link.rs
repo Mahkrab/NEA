@@ -12,7 +12,7 @@ use std::{
 use vayu::{
     Error, Result,
     profile::MailboxAddress,
-    relay::{PayloadKind, RelayConnection, RelayEvent, RelaySender},
+    relay::{Receipt, PayloadKind, RelayConnection, RelayEvent, RelaySender, Confirmation},
 };
 
 /// ### Maximum wait for a relay submission response
@@ -22,12 +22,20 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
 pub(super) enum Event {
     Input(io::Result<Option<String>>),
     Delivery(PayloadKind, Vec<u8>),
+    Confirmed(Confirmation),
     RelayLost(Error),
 }
 
+/// ### What the relay did with the submitted payload
+pub(super) enum Submission {
+    Forwarded,
+    Queued,
+}
+
+/// ### Match the current submission to its reply while deliveries arrive independently
 pub(super) struct Link {
     sender: RelaySender,
-    responses: Receiver<Result<()>>,
+    responses: Receiver<Result<Submission>>,
     failed: bool,
 }
 
@@ -51,9 +59,11 @@ impl Link {
                 loop {
                     let sent = match reader.next_event() {
                         Ok(RelayEvent::Delivery { kind, bytes }) => events.send(Event::Delivery(kind, bytes)).is_ok(),
-                        Ok(RelayEvent::Accepted) => replies.try_send(Ok(())).is_ok(), // its okay...
-                        Err(Error::RelayRecipientDisconnected) => {
-                            replies.try_send(Err(Error::RelayRecipientDisconnected)).is_ok()
+                        Ok(RelayEvent::Confirmed(proof)) => events.send(Event::Confirmed(proof)).is_ok(),
+                        Ok(RelayEvent::Accepted) => replies.try_send(Ok(Submission::Forwarded)).is_ok(), // its okay...
+                        Ok(RelayEvent::Queued) => replies.try_send(Ok(Submission::Queued)).is_ok(),
+                        Err(error @ (Error::RelayRecipientDisconnected | Error::RelayQueueFull)) => {
+                            replies.try_send(Err(error)).is_ok()
                         }
                         Err(error) => {
                             drop(replies);
@@ -83,8 +93,9 @@ impl Link {
     /// #### Errors
     ///
     /// * `Error::RelayRecipientDisconnected` if the destination is unavailable
+    /// * `Error::RelayQueueFull` if the relay refused to store this message
     /// * Frame validation errors or `Error::RelayIo` if the submission or response fails
-    pub(super) fn forward(&mut self, mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
+    pub(super) fn forward(&mut self, mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<Submission> {
         if let Err(error) = self.sender.submit(mailbox, kind, bytes) {
             self.failed = matches!(error, Error::RelayIo(_));
             return Err(error);
@@ -101,6 +112,19 @@ impl Link {
                 Err(Error::RelayIo(kind.into()))
             }
         }
+    }
+
+    /// ### Confirm a processed message without waiting for a submission response
+    ///
+    /// #### Arguments
+    ///
+    /// * `receipt` - Confirmation created after updating the receiving profile
+    ///
+    /// #### Errors
+    ///
+    /// * Signing or socket errors leave the receipt unconfirmed
+    pub(super) fn acknowledge(&mut self, receipt: Receipt<'_>) -> Result<()> {
+        self.sender.acknowledge(receipt)
     }
 
     /// ### Report a failed submission or uncertain relay response
