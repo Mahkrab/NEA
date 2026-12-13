@@ -106,11 +106,15 @@ fn proof_is_bound_to_one_connection() -> Result<()> {
     owner.shutdown(Shutdown::Write)?;
     assert_eq!(owner.read(&mut [0])?, 0);
 
-    let (mut replay, fresh) = pending_client(&relay)?;
-    assert_ne!(challenge, fresh);
-    replay.write_all(&captured)?;
-    rejected(replay)?;
-    let _ = raw_client(&relay, 1)?;
+    // A fresh relay has no record of the previous login. The challenge still has to change.
+    let restarted = LocalRelay::start()?;
+    for target in [&relay, &restarted] {
+        let (mut replay, fresh) = pending_client(target)?;
+        assert_ne!(challenge, fresh);
+        replay.write_all(&captured)?;
+        rejected(replay)?;
+        let _ = raw_client(target, 1)?;
+    }
     Ok(())
 }
 

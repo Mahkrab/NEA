@@ -88,3 +88,21 @@ I [closed both clients and the relay](/Vayu/tests/terminal/resume.rs), then star
 I also reopened a chat with a [key change warning](/Vayu/tests/cli.rs). When I tried to send a message, Vayu asked me to check the key again. With an older contact whose address was missing, I used `/add` once and the next restart picked up the same conversation.
 
 If the relay stops, I still have to restart the client. Messages sent while the recipient is offline aren't queued.
+
+## Phase 5: checking who could use Watson's mailbox
+
+I'd already checked that the relay rejected a bad signature. I wanted to see what happened to Watson's chat afterwards. If the relay closed the wrong connection when it refused a login, the test for the bad signature could still pass.
+
+I added a [test with three temporary profiles](/Vayu/tests/unit/relay.rs). I tried to claim Watson's address with the third profile while Watson was online. The relay refused the login and Watson still received Bell's invitation. I then disconnected Watson and tried again. This time I knew the relay couldn't be refusing the login just because the mailbox was busy.
+
+I also kept the proof the relay had accepted from Watson. I checked that the next connection got a different challenge and tried the old answer.
+
+```rust
+let (replay, fresh) = challenge(&relay)?;
+assert_ne!(fresh, original);
+expect_rejection(replay, &accepted_proof)?;
+```
+
+The relay rejected it. I reopened Watson's profile and carried on with the original conversation. Bell and Watson both decrypted the right messages and the third mailbox received neither.
+
+The [test results](/docs/project/testing/README.md#milestone-2-authenticated-mailboxes) cover live delivery. I still need to check who can collect and acknowledge a message once the relay can keep it for someone who's offline.

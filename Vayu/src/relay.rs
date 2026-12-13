@@ -4,6 +4,10 @@
 //! kind are transport metadata. The receiving profile still checks the MLS
 //! message type and authenticates the Welcome or application message itself.
 
+#[cfg(all(test, feature = "sqlcipher"))]
+#[path = "../tests/unit/relay.rs"]
+mod tests;
+
 mod frame;
 mod login;
 mod server;
