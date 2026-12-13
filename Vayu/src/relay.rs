@@ -1,4 +1,4 @@
-//! Loopback transport for forwarding MLS bytes between connected clients.
+//! Loopback transport for forwarding MLS bytes and queueing offline messages.
 //!
 //! The relay resolves each mailbox at submission time. The address and frame
 //! kind are transport metadata. The receiving profile still checks the MLS
@@ -10,6 +10,7 @@ mod tests;
 
 mod frame;
 mod login;
+mod queue;
 mod server;
 
 use std::{
@@ -43,6 +44,8 @@ pub enum PayloadKind {
 pub enum RelayEvent {
     /// The relay accepted a submission for forwarding to the recipient socket.
     Accepted,
+    /// The relay stored the message in memory for an offline mailbox.
+    Queued,
     /// The relay forwarded a payload addressed to this connection.
     Delivery {
         /// Unauthenticated dispatch hint. The profile checks the actual MLS type.
@@ -98,7 +101,7 @@ impl RelayConnection {
         Ok((RelaySender(self), reader))
     }
 
-    /// ### Submit one payload for forwarding
+    /// ### Submit a payload for forwarding or offline queueing
     ///
     /// Read the relay response with [`Self::next_event`]. Deliveries from other
     /// peers may arrive before that response. Responses follow submission order.
@@ -124,17 +127,18 @@ impl RelayConnection {
 
     /// ### Read a relay response or an incoming payload
     ///
-    /// An acceptance response confirms forwarding to the socket only. The
-    /// recipient's MLS processing happens independently.
+    /// [`RelayEvent::Accepted`] confirms a socket write and [`RelayEvent::Queued`]
+    /// confirms storage in memory. Neither confirms that the recipient processed it.
     ///
     /// #### Errors
     ///
     /// * [`Error::RelayRecipientDisconnected`] if forwarding failed because the
     ///   recipient was unavailable. The connection can still be used.
+    /// * [`Error::RelayQueueFull`] if the relay refused to store the message
     /// * [`Error::RelayIo`] if reading fails, including a timeout
     /// * [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] if a frame is rejected
     ///
-    /// Errors other than recipient unavailability close this connection. If a
+    /// Only a full queue or unavailable recipient leaves the connection usable after an error. If a
     /// response was lost, acceptance of the submission is unconfirmed.
     pub fn next_event(&mut self) -> Result<RelayEvent> {
         next_event(&self.stream, self.mailbox)
@@ -191,17 +195,20 @@ impl RelayReader {
 ///
 /// * Frame errors or `Error::RelayIo` if the protocol cannot continue
 /// * `Error::RelayRecipientDisconnected` if the recipient is unavailable
+/// * `Error::RelayQueueFull` if the message did not fit in the offline queue
 fn next_event(stream: &TcpStream, mailbox: MailboxAddress) -> Result<RelayEvent> {
     let result = frame::read(stream).and_then(|frame| match frame.kind {
         Kind::Payload(kind, destination) if destination == mailbox => {
             Ok(RelayEvent::Delivery { kind, bytes: frame.bytes })
         }
         Kind::Accepted => Ok(RelayEvent::Accepted),
+        Kind::Queued => Ok(RelayEvent::Queued),
+        Kind::QueueFull => Err(Error::RelayQueueFull),
         Kind::Disconnected => Err(Error::RelayRecipientDisconnected),
         Kind::TooLarge => Err(Error::RelayFrameTooLarge),
         _ => Err(Error::InvalidRelayFrame),
     });
-    if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected)) {
+    if result.is_err() && !matches!(result, Err(Error::RelayRecipientDisconnected | Error::RelayQueueFull)) {
         let _ = stream.shutdown(Shutdown::Both);
     }
     result

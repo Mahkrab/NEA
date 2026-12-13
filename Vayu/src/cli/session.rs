@@ -21,7 +21,7 @@ use vayu::{
 use peer::Peer;
 use super::{
     CliError, Result,
-    link::{Event, Link},
+    link::{Event, Link, Submission},
 };
 
 /// ### Interactive commands shown to the user
@@ -36,7 +36,8 @@ For a new conversation, both clients use /share and /add before one uses /chat.
 Compare fingerprints in person or through an already trusted channel.
 Type a message on its own line. Use /send TEXT for text beginning with a slash.
 Unlocking your profile resumes your saved chat when the contact has a verified mailbox.
-Both clients must be online to exchange messages.";
+Both clients must be online to start a chat. The relay can queue messages in memory
+for up to 14 days. Collection is not available yet. Stopping the relay clears the queue.";
 
 /// ### Maximum UTF-8 message length in bytes
 const MAX_MESSAGE_BYTES: usize = 32 * 1024;
@@ -278,7 +279,10 @@ impl Session {
             match self.link.forward(invitation.mailbox_address(), PayloadKind::Welcome, &welcome) {
                 // An explicit rejection leaves the local group uncreated. If the reply
                 // was lost, keep the group in case the other client already joined.
-                Err(error @ (Error::RelayRecipientDisconnected | Error::RelayFrameTooLarge)) => Err(error),
+                Err(
+                    error @ (Error::RelayRecipientDisconnected | Error::RelayQueueFull | Error::RelayFrameTooLarge),
+                ) => Err(error),
+                Ok(Submission::Queued) => Err(Error::InvalidRelayFrame),
                 outcome => Ok(outcome),
             }
         })?;
@@ -307,8 +311,10 @@ impl Session {
         let peer = self.peer.as_ref().ok_or(Error::NoActiveConversation)?;
         let (name, mailbox) = peer.destination(&self.profile)?;
         let encrypted = self.profile.encrypt_for(name, text)?;
-        self.link.forward(mailbox, PayloadKind::Message, &encrypted)?;
-        println!("Relay accepted for forwarding. Recipient confirmation is unavailable.");
+        match self.link.forward(mailbox, PayloadKind::Message, &encrypted)? {
+            Submission::Forwarded => println!("Relay accepted for forwarding. Recipient confirmation is unavailable."),
+            Submission::Queued => println!("Relay queued the message in memory. Collection is not available yet."),
+        }
         Ok(())
     }
 

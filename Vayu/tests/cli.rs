@@ -341,7 +341,7 @@ mod terminal {
         bell.line("/quit");
         bell.exit(true);
         watson.line("While offline");
-        watson.until("The recipient is unavailable on the relay");
+        watson.until("Relay queued the message in memory. Collection is not available yet.");
         let mut incorrect = Terminal::client(&bell_path, &port);
         incorrect.hidden("Profile passphrase: ", "deliberately wrong");
         let rejected = incorrect.until("Could not unlock the profile. Check its passphrase and file");

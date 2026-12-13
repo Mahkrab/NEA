@@ -13,7 +13,7 @@ flowchart LR
     end
     subgraph server["Relay: not trusted with message contents"]
         route["Route encrypted envelopes"]
-        queue["Temporary encrypted queue<br/>Proposed"]
+        queue["Encrypted messages in memory"]
         route --> queue
     end
     subgraph recipient["Recipient's device"]
@@ -22,7 +22,7 @@ flowchart LR
     end
     encrypt -->|"Encrypted envelope"| route
     route -->|"Online delivery"| decrypt
-    queue -->|"Delivery after reconnecting"| decrypt
+    queue -.->|"Proposed collection on reconnect"| decrypt
 ```
 
 Envelopes will carry ciphertext, routing details, delivery identifiers and expiry. The clients will authenticate the fields they rely on, subject to the envelope design described below. Private keys and readable messages will stay on clients.
@@ -88,7 +88,7 @@ This check assumes I started the intended local relay. It proves control of a ma
 
 Each client uses a default profile directory unless I choose another with `--profile`. Keys, contacts and conversation state go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. The client requires SQLCipher and asks for the passphrase through the terminal.
 
-The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. I plan to keep the relay queue in memory, so it will be lost on restart.
+The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. The relay keeps its queue in memory. Restarting it clears the queue.
 
 The encrypted database holds the mailbox key pair. Opening an older profile upgrades it from version 1 to version 2 in one transaction. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
@@ -96,7 +96,7 @@ Old keys must be removed when no longer needed. Encryption does not prevent rest
 
 ## Application components
 
-I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections and offline delivery are proposed.
+I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections and collection of queued messages are proposed.
 
 ### Responsibilities
 
@@ -105,7 +105,7 @@ I run one relay process and two client processes on the same machine. Each clien
 | Command-line client | Create or open a profile, add and verify a contact, connect, send text and display received messages or errors. |
 | Profile store | Protect each client's identity keys, contact records and MLS conversation state. |
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
-| Local relay | Check mailbox ownership on loopback and forward framed data between authenticated clients. It has no client private keys. |
+| Local relay | Check mailbox ownership, forward live messages and queue encrypted messages for offline mailboxes. It has no client private keys. |
 
 Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
 
@@ -152,7 +152,7 @@ I take the mailbox address from the signed package. If I paste an older `vayu1:`
 
 Each `/share` produces a fresh single-use package with the same mailbox address. The private package material stays in the protected profile. An invalid invitation or a failed fingerprint comparison leaves the saved contact key unchanged. [OpenMLS key packages](https://book.openmls.tech/user_manual/create_key_package.html)
 
-I changed the local relay protocol to version 3 because the destination is now a 32-byte mailbox address. The client and relay must use the same version.
+I use version 4 of the local relay protocol so the client understands the replies for a queued message and a full queue. Both ends check the version during login. The invitation format stays the same.
 
 | Field | Size | Purpose |
 | --- | --- | --- |
@@ -190,9 +190,9 @@ The relay can see which mailboxes are communicating, when they send data and how
 
 Each time Bell sends a message, Vayu checks that Watson is still verified, reads his saved mailbox address and checks that he's the contact in the active conversation. It asks OpenMLS to encrypt the text and sends the resulting bytes with Watson's address.
 
-The relay looks up the address for every Welcome and message. If Watson is connected, it forwards the bytes to the socket where he proved ownership. If he's offline, it tells Bell he's unavailable and keeps Bell connected. The relay doesn't save the message for later.
+The relay looks up the address for every Welcome and message. If Watson is connected, it forwards the bytes to the socket where he proved ownership. If he's offline, the relay can [queue a message](/docs/project/design/README.md#offline-delivery) from an existing chat. I still need both clients online for `/chat` so Watson can join straight away.
 
-The receiving client checks the destination matches its own mailbox and the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. Relay acceptance means the relay wrote the frame to the destination socket. The sender still has no confirmation that the recipient processed it. Offline queueing and recipient acknowledgements are proposed.
+The receiving client checks the destination matches its own mailbox and the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. The relay tells Bell whether it wrote to Watson’s socket or put the message in the queue. Neither reply tells Bell that Watson’s client processed the message.
 
 ### Errors and stored state
 
@@ -203,8 +203,9 @@ The receiving client checks the destination matches its own mailbox and the mess
 | Mailbox already connected | Keep the original session open and tell the second client to close it before trying again. |
 | Unverified contact, changed key or invalid key package | Explain the problem and block conversation setup or sending until verification succeeds. |
 | Malformed frame, wrong conversation or modified ciphertext | Reject the input and show no message text. Do not report recipient acceptance. |
-| Recipient offline | Report that the recipient is unavailable. If this was a Welcome, roll back the new group so I can retry. |
-| Relay connection lost | Report an unconfirmed result. A lost response doesn't tell me whether the relay forwarded the message. |
+| Recipient offline | Queue the message if there is space. For a Welcome, report that the recipient is unavailable and roll back the new group so I can retry. |
+| Queue full | Refuse the new message, keep the earlier ones and leave the sender connected. |
+| Relay connection lost | Report an unconfirmed result. A lost response leaves me unsure whether the relay forwarded or queued the message. |
 | Failure while storing changed MLS state | Stop the operation and report the error. Do not continue using state that may be inconsistent. |
 
 The protected profile needs the identity signing key, verified contact keys, private key-package material and MLS group state. OpenMLS stores sensitive group state through its configured storage provider, so I must protect both its confidentiality and integrity. I will use SQLCipher for the persistent profile and verify that a wrong passphrase cannot open it. The implementation must preserve consistent state when storing an update or sending fails. I will check the provider's transaction behaviour before claiming crash-safe recovery. [OpenMLS storage requirements](https://book.openmls.tech/user_manual/persistence.html)
@@ -216,12 +217,20 @@ The protected profile needs the identity signing key, verified contact keys, pri
 - Change an encrypted message and attempt to process it as an unrelated client. Both attempts must be rejected without displaying the message.
 - Replace a previously verified contact key and confirm sending is blocked until the user verifies the replacement.
 - Reopen a profile using the correct passphrase and continue a conversation. Check that an incorrect passphrase fails and leaves the profile intact.
-- Disconnect a recipient and stop the relay in separate checks. Confirm the sender receives a clear failure or unconfirmed status.
+- Disconnect the recipient and check that the sender sees a queue confirmation. Stop the relay separately and check that the client reports the lost connection.
 
 
 ## Offline delivery
 
-I plan for the relay to queue encrypted messages for up to 14 days from acceptance, removing them sooner after authenticated recipient acknowledgement. At 14 days the message expires and is no longer available for collection. Duplicate records will have bounded lifetimes. I chose 14 days to allow a recipient to be offline for two weeks while limiting how long the relay retains ciphertext. I will use a controlled clock to test the expiry boundary.
+If Watson closes Vayu after starting a chat, Bell can still send him a message. I keep the encrypted bytes, Watson's mailbox address and the time the relay accepted them. The relay uses the frame type to decide what to queue. Only Watson's client can check whether the contents belong to their chat.
+
+I chose **14 days** so Watson can be away for up to two weeks. I use the relay's own clock to measure elapsed time. As every message has the same lifetime, the oldest one expires first. The relay checks for expired messages before adding another and once a second while idle.
+
+I allow **64 messages per mailbox**. At 64 KiB per frame, one destination can take up to 4 MiB. Across the relay I allow **1,024 messages or 16 MiB of payloads**, whichever fills up first. That leaves room for other mailboxes and puts a limit on the number of small messages I have to check. These are starting limits for the local relay. Anyone with a valid login and Watson's address could still fill his allowance.
+
+### Proposed collection and receipts
+
+I still need a way for Watson to collect the messages. I plan to use his authenticated connection to fetch them in order, checking for expiry before returning any bytes. The relay will keep each copy until Watson confirms receipt or its 14 days are up. If a reply goes missing, I want to be able to retry the same message without showing it twice.
 
 ```mermaid
 sequenceDiagram

@@ -108,7 +108,7 @@ fn mailbox_owner_reconnects_after_rejected_claims() -> Result<()> {
     expect_rejection(replay, &accepted_proof)?;
     let offline = bell.encrypt_for("Watson", "While offline")?;
     sender.submit(mailbox, PayloadKind::Message, &offline)?;
-    assert!(matches!(sender.next_event(), Err(Error::RelayRecipientDisconnected)));
+    assert_eq!(sender.next_event()?, RelayEvent::Queued);
 
     // Keep Bell connected and use his original saved address for the reopened profile.
     let mut watson = Profile::open(&watson_path, passphrase)?;

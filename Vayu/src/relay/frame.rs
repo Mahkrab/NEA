@@ -8,7 +8,7 @@ use super::PayloadKind;
 /// ### Maximum payload size in bytes for either MLS frame type
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// ### Supported wire protocol version
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 /// ### Version and kind shared by every frame
 const HEADER_BYTES: usize = 2;
 /// ### Destination key carried only by MLS frames
@@ -37,6 +37,10 @@ pub(super) enum Kind {
     Rejected,
     /// The owner already has an active connection.
     InUse,
+    /// The relay stored the application message for an offline mailbox.
+    Queued,
+    /// The relay refused the message because a queue limit was reached.
+    QueueFull,
 }
 
 /// ### Decoded frame
@@ -92,6 +96,8 @@ pub(super) fn read(mut reader: impl Read) -> Result<Frame> {
         9 => Kind::Proof,
         10 => Kind::Rejected,
         11 => Kind::InUse,
+        12 => Kind::Queued,
+        13 => Kind::QueueFull,
         _ => return Err(Error::InvalidRelayFrame),
     };
     validate(kind, payload_length)?;
@@ -129,6 +135,8 @@ pub(super) fn write(mut writer: impl Write, kind: Kind, bytes: &[u8]) -> Result<
         Kind::Proof => 9,
         Kind::Rejected => 10,
         Kind::InUse => 11,
+        Kind::Queued => 12,
+        Kind::QueueFull => 13,
     };
     let header = if let Kind::Payload(_, mailbox) = kind {
         prefix[6..].copy_from_slice(mailbox.as_bytes());

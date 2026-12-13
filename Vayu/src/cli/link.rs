@@ -25,9 +25,16 @@ pub(super) enum Event {
     RelayLost(Error),
 }
 
+/// ### What the relay did with the submitted payload
+pub(super) enum Submission {
+    Forwarded,
+    Queued,
+}
+
+/// ### Match the current submission to its reply while deliveries arrive independently
 pub(super) struct Link {
     sender: RelaySender,
-    responses: Receiver<Result<()>>,
+    responses: Receiver<Result<Submission>>,
     failed: bool,
 }
 
@@ -51,9 +58,10 @@ impl Link {
                 loop {
                     let sent = match reader.next_event() {
                         Ok(RelayEvent::Delivery { kind, bytes }) => events.send(Event::Delivery(kind, bytes)).is_ok(),
-                        Ok(RelayEvent::Accepted) => replies.try_send(Ok(())).is_ok(), // its okay...
-                        Err(Error::RelayRecipientDisconnected) => {
-                            replies.try_send(Err(Error::RelayRecipientDisconnected)).is_ok()
+                        Ok(RelayEvent::Accepted) => replies.try_send(Ok(Submission::Forwarded)).is_ok(), // its okay...
+                        Ok(RelayEvent::Queued) => replies.try_send(Ok(Submission::Queued)).is_ok(),
+                        Err(error @ (Error::RelayRecipientDisconnected | Error::RelayQueueFull)) => {
+                            replies.try_send(Err(error)).is_ok()
                         }
                         Err(error) => {
                             drop(replies);
@@ -83,8 +91,9 @@ impl Link {
     /// #### Errors
     ///
     /// * `Error::RelayRecipientDisconnected` if the destination is unavailable
+    /// * `Error::RelayQueueFull` if the relay refused to store this message
     /// * Frame validation errors or `Error::RelayIo` if the submission or response fails
-    pub(super) fn forward(&mut self, mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<()> {
+    pub(super) fn forward(&mut self, mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8]) -> Result<Submission> {
         if let Err(error) = self.sender.submit(mailbox, kind, bytes) {
             self.failed = matches!(error, Error::RelayIo(_));
             return Err(error);

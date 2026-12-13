@@ -49,7 +49,7 @@ fn both_clients_resume_and_reset_clears_the_selection() {
     assert!(startup.contains("Resumed conversation with Bell."));
     // Resuming a local conversation says nothing about the other client's availability.
     watson.line("Is Bell online?");
-    watson.until("The recipient is unavailable on the relay");
+    watson.until("Relay queued the message in memory. Collection is not available yet.");
     let (mut bell, startup) = reopen(&bell_path, &port);
     assert!(startup.contains("Resumed conversation with Watson."));
     bell.line("Back online");

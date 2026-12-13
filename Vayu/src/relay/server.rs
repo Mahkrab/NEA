@@ -1,4 +1,4 @@
-//! Accepts loopback connections and forwards frames without inspecting MLS.
+//! Accepts loopback connections and routes frames without inspecting MLS.
 
 use std::{
     collections::HashMap,
@@ -9,12 +9,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{Error, Result, profile::MailboxAddress};
 use super::{
     IO_TIMEOUT, login, PayloadKind,
+    queue::Queue,
     frame::{self, Kind},
 };
 
@@ -22,11 +23,12 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Route(u64);
 
-/// ### Keep both indexes consistent when two sockets claim the same mailbox
+/// ### Decide between a live connection and the offline queue under one lock
 #[derive(Default)]
 struct Registry {
     connections: HashMap<Route, Connection>,
     mailboxes: HashMap<MailboxAddress, Route>,
+    queue: Queue,
 }
 
 /// ### Track pending sockets for shutdown without making them reachable
@@ -41,6 +43,7 @@ type Routes = Mutex<Registry>;
 /// ### Running relay bound to an IPv4 loopback port
 ///
 /// Dropping the relay stops the listener and shuts down its client sockets.
+/// A new relay always starts with an empty queue.
 pub struct LocalRelay {
     port: u16,
     routes: Arc<Routes>,
@@ -114,7 +117,14 @@ impl Drop for LocalRelay {
 /// * `stopping` - Signals when the listener should stop
 fn accept_connections(listener: &TcpListener, routes: &Arc<Routes>, stopping: &AtomicBool) {
     let mut routes_in_order = 1..=u64::MAX;
+    let mut last_cleanup = Instant::now();
     while !stopping.load(Ordering::Relaxed) {
+        // Reclaim expired messages even when nobody connects or sends anything.
+        if last_cleanup.elapsed() >= Duration::from_secs(1) {
+            let mut registry = routes.lock().unwrap();
+            last_cleanup = Instant::now();
+            registry.queue.expire(last_cleanup);
+        }
         match listener.accept() {
             Ok((socket, _)) => {
                 let Some(id) = routes_in_order.next() else { return };
@@ -231,7 +241,7 @@ fn remove_peer(routes: &Routes, route: Route, peer: &Peer) {
 fn serve(peer: &Peer, routes: &Routes) {
     loop {
         let response = match frame::read(&peer.socket) {
-            Ok(frame::Frame { kind: Kind::Payload(kind, mailbox), bytes }) => forward(mailbox, kind, &bytes, routes),
+            Ok(frame::Frame { kind: Kind::Payload(kind, mailbox), bytes }) => forward(mailbox, kind, bytes, routes),
             Ok(_) | Err(Error::InvalidRelayFrame) => Kind::Invalid,
             Err(Error::RelayFrameTooLarge) => Kind::TooLarge,
             Err(_) => break,
@@ -242,7 +252,7 @@ fn serve(peer: &Peer, routes: &Routes) {
     }
 }
 
-/// ### Look up the mailbox owner for this submission only
+/// ### Forward a live payload or keep an offline application message
 ///
 /// #### Arguments
 ///
@@ -250,15 +260,22 @@ fn serve(peer: &Peer, routes: &Routes) {
 /// * `kind` - Welcome or application message
 /// * `bytes` - Unmodified MLS payload
 /// * `routes` - Current authenticated connections
-fn forward(mailbox: MailboxAddress, kind: PayloadKind, bytes: &[u8], routes: &Routes) -> Kind {
+fn forward(mailbox: MailboxAddress, kind: PayloadKind, bytes: Vec<u8>, routes: &Routes) -> Kind {
     // Resolve both indexes under one lock, then release it before writing.
     let (route, peer) = {
-        let registry = routes.lock().unwrap();
-        let Some(&route) = registry.mailboxes.get(&mailbox) else { return Kind::Disconnected };
+        let mut registry = routes.lock().unwrap();
+        let Some(&route) = registry.mailboxes.get(&mailbox) else {
+            // The sender rolls back a new chat when its Welcome cannot be forwarded.
+            return match kind {
+                PayloadKind::Welcome => Kind::Disconnected,
+                PayloadKind::Message if registry.queue.try_push(mailbox, bytes, Instant::now()) => Kind::Queued,
+                PayloadKind::Message => Kind::QueueFull,
+            };
+        };
         let Some(connection) = registry.connections.get(&route) else { return Kind::Disconnected };
         (route, Arc::clone(&connection.peer))
     };
-    if peer.write(Kind::Payload(kind, mailbox), bytes).is_err() {
+    if peer.write(Kind::Payload(kind, mailbox), &bytes).is_err() {
         // Remove only the failed socket. The owner may already have reconnected.
         remove_peer(routes, route, &peer);
         return Kind::Disconnected;
