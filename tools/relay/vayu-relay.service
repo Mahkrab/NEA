@@ -2,7 +2,7 @@
 Description=Vayu encrypted message relay
 
 [Service]
-ExecStart=%h/.local/opt/vayu-relay/vayu relay --port 7000
+ExecStart=%h/.local/opt/vayu-relay/vayud --port 7000
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

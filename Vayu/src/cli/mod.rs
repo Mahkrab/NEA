@@ -7,28 +7,23 @@ use std::{
     env, fmt,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    thread,
 };
 
 use vayu::{
     profile::Profile,
-    relay::{LocalRelay, RelayConnection},
+    relay::{DEFAULT_PORT, RelayConnection},
 };
 use zeroize::Zeroizing;
-
-/// ### Default port for local relay connections
-const DEFAULT_PORT: u16 = 7000;
 
 /// ### Command-line usage shown on request
 const HELP: &str = "Vayu local encrypted messenger
 
 Usage:
   vayu [--profile DIRECTORY] [--port PORT]
-  vayu relay [--port PORT]
 
 The client creates or opens its default profile and prompts for a hidden passphrase.
-Use --profile DIRECTORY for a separate identity. Both commands default to port 7000.
-The relay listens on IPv4 loopback and runs until Ctrl-C.
+Use --profile DIRECTORY for a separate identity. Start the local relay with vayud.
+The client connects to 127.0.0.1 on port 7000 by default.
 
 Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Reconnecting collects waiting messages automatically. Both clients must be online to start a chat.
@@ -42,7 +37,7 @@ pub(super) enum CliError {
     Usage,
     Terminal,
     PassphrasesDiffer,
-    StartRelay(vayu::Error),
+    RelayMoved,
     ConnectRelay(vayu::Error),
     RelayLost(vayu::Error),
     Profile(vayu::Error),
@@ -55,7 +50,7 @@ impl fmt::Display for CliError {
             Self::Usage => f.write_str("Invalid arguments. Run vayu --help for usage."),
             Self::Terminal => f.write_str("A terminal is required for the hidden passphrase prompt."),
             Self::PassphrasesDiffer => f.write_str("The passphrases do not match."),
-            Self::StartRelay(error) => write!(f, "Could not start the local relay. {error}"),
+            Self::RelayMoved => f.write_str("Start the relay with vayud [--port PORT]."),
             Self::ConnectRelay(error @ vayu::Error::RelayIo(_)) => {
                 write!(f, "Could not connect. Check the local relay and port. {error}")
             }
@@ -79,15 +74,15 @@ impl From<io::Error> for CliError {
     }
 }
 
-/// ### Select the client, relay or help entry point
+/// ### Open the client profile and connect to the local relay
 ///
 /// #### Errors
 ///
 /// * `CliError::Usage` for invalid command-line arguments
+/// * `CliError::RelayMoved` for the old relay command
 /// * Profile, relay or terminal errors prevent startup
 pub(super) fn run() -> Result<()> {
-    let mut arguments = env::args_os().skip(1).peekable();
-    let relay = arguments.next_if(|argument| argument == "relay").is_some();
+    let mut arguments = env::args_os().skip(1);
     let mut profile = None;
     let mut port = None;
     while let Some(argument) = arguments.next() {
@@ -96,7 +91,8 @@ pub(super) fn run() -> Result<()> {
                 print!("{HELP}");
                 return Ok(());
             }
-            Some("--profile") if !relay && profile.is_none() => {
+            Some("relay") => return Err(CliError::RelayMoved),
+            Some("--profile") if profile.is_none() => {
                 let directory = arguments.next().ok_or(CliError::Usage)?;
                 if directory.is_empty() {
                     return Err(CliError::Usage);
@@ -108,7 +104,7 @@ pub(super) fn run() -> Result<()> {
                     arguments
                         .next()
                         .and_then(|value| value.to_str()?.parse::<u16>().ok())
-                        .filter(|value| relay || *value != 0)
+                        .filter(|value| *value != 0)
                         .ok_or(CliError::Usage)?,
                 );
             }
@@ -116,14 +112,6 @@ pub(super) fn run() -> Result<()> {
         }
     }
     let port = port.unwrap_or(DEFAULT_PORT);
-    if relay {
-        let relay = LocalRelay::bind(port).map_err(CliError::StartRelay)?;
-        println!("Relay listening on 127.0.0.1:{}", relay.port());
-        io::stdout().flush()?;
-        loop {
-            thread::park();
-        }
-    }
 
     let directory = match profile {
         Some(directory) => directory,

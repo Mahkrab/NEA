@@ -16,6 +16,8 @@ I logged back in and checked the listening sockets. Vayu was only listening on `
 
 I restarted Tor on the Pi. The onion address stayed the same and the relay kept running. Although Tor reported it had finished starting up, my first three attempts with the original Tor client failed. A fresh Tor client reached the same address and received both challenges. The original client also succeeded on my next attempt, about three minutes after the restart. I hadn't changed the address or restarted Vayu.
 
+I tried the same check after upgrading the Pi to Ubuntu 26.04.1 LTS and rebooting it. Both services started on their own and I received two different challenges at the same onion address. The address survives a reboot, but the messages waiting in memory don't.
+
 With Tor listening locally on port 9050, I can repeat the check from the project root. I only need the public hostname from the Pi.
 
 ```zsh
@@ -23,3 +25,16 @@ ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' | uv run Vayu/tests/onion.
 ```
 
 I stopped at the challenge, before either client had to prove ownership of a mailbox. Next I'll connect the Rust clients and exchange a message each way.
+
+## Separating the client and relay
+
+The Pi was already running the relay as a background service. What seemed odd was that I was installing the same command I'd use to open a chat.
+
+At first I left the client in `src/main.rs` and put the relay in `src/bin/vayud.rs`. I wanted to be able to find either program by its command, so I moved the client alongside the relay and called it `vayu.rs`.
+
+- [`vayu.rs`](/Vayu/src/bin/vayu.rs) opens the client. I kept this as the default so I can still type `cargo run` to start a chat.
+- [`vayud.rs`](/Vayu/src/bin/vayud.rs) starts the relay. It can run under systemd on the Pi without anyone there to unlock a profile.
+
+Only `vayu` loads the [terminal interface](/Vayu/src/cli/mod.rs). Both programs still use the same [relay code](/Vayu/src/relay.rs), so I didn't have to change how they send or queue messages.
+
+I ran the [terminal tests](/Vayu/tests/cli.rs) with the two executables. Bell and Watson could still exchange messages and reopen their chat. I also tried giving `vayud` a profile directory. It rejected the option without printing the directory name.

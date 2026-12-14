@@ -33,6 +33,9 @@ pub use queue::MAILBOX_LIMIT;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
 
+/// ### Default loopback port shared by the client and daemon
+pub const DEFAULT_PORT: u16 = 7000;
+
 /// ### Maximum time for a client connection or socket operation
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 

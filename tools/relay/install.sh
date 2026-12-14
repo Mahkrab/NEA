@@ -4,7 +4,7 @@ set -eu
 umask 077
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    echo "Usage: $0 VAYU_BINARY TOR_BINARY [LIBEVENT_SO_7]" >&2
+    echo "Usage: $0 VAYUD_BINARY TOR_BINARY [LIBEVENT_SO_7]" >&2
     exit 2
 fi
 
@@ -19,8 +19,14 @@ if systemctl --user is-active --quiet vayu-relay.service vayu-onion.service; the
     exit 1
 fi
 
+# Both executables support --help. Catch a client build before replacing files.
+if ! "$1" --help | grep -Fq 'vayud [--port PORT]'; then
+    echo "Expected the vayud relay executable." >&2
+    exit 1
+fi
+
 mkdir -p "$app/lib" "$state" "$units"
-install -m 700 "$1" "$app/vayu"
+install -m 700 "$1" "$app/vayud"
 install -m 700 "$2" "$app/tor"
 if [ "$#" -eq 3 ]; then
     install -m 600 "$3" "$app/lib/libevent-2.1.so.7"
@@ -35,7 +41,6 @@ HiddenServiceDir "$state/onion"
 HiddenServicePort 7000 127.0.0.1:7000
 CONFIG
 
-"$app/vayu" --help > /dev/null
 LD_LIBRARY_PATH="$app/lib" "$app/tor" --verify-config -f "$app/torrc"
 install -m 600 "$here/vayu-relay.service" "$here/vayu-onion.service" "$units/"
 systemctl --user daemon-reload

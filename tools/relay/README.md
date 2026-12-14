@@ -15,14 +15,16 @@ ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' | uv run Vayu/tests/onion.
 
 ## Installing or updating
 
-I build on the Pi using the project's Rust toolchain. These commands assume a checkout and a trusted native Tor executable. The relay build doesn't need SQLCipher.
+I build on the Pi using the project's Rust toolchain. These commands assume a checkout and a trusted native Tor executable. The Pi only needs the `vayud` binary. I can build it without SQLCipher.
 
 ```sh
-cargo build --manifest-path Vayu/Cargo.toml --locked --release --no-default-features
-tools/relay/install.sh Vayu/target/release/vayu "$(command -v tor)"
+cargo build --manifest-path Vayu/Cargo.toml --locked --release --no-default-features --bin vayud
+tools/relay/install.sh Vayu/target/release/vayud "$(command -v tor)"
 ```
 
 The installer copies the executables into `~/.local/opt/vayu-relay` and enables user services at boot. If libevent is missing, I supply the full path to `libevent-2.1.so.7` as the third argument. I used Tor 0.4.9.18 and libevent 2.1.12 from signed [Tor Project](https://support.torproject.org/little-t-tor/getting-started/installing/) and Ubuntu package indexes. I need to update these copies myself.
+
+The original service ran `vayu relay`. The new unit starts `vayud` directly. I can check which is running with `systemctl --user show vayu-relay -p ExecStart`.
 
 For an update I first arrange downtime. Stopping Vayu clears the queue and saved receipts. The installer refuses to replace running services. I stop them with `systemctl --user stop vayu-onion vayu-relay` on the Pi before installing the new copies.
 

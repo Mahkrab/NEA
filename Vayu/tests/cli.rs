@@ -3,6 +3,7 @@
 use std::process::Command;
 
 const VAYU: &str = env!("CARGO_BIN_EXE_vayu");
+const VAYUD: &str = env!("CARGO_BIN_EXE_vayud");
 
 /// ### Check public help and that invalid arguments are not echoed
 #[test]
@@ -10,7 +11,7 @@ fn help_and_argument_errors() {
     let help = Command::new(VAYU).arg("--help").output().unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("vayu relay [--port PORT]"));
+    assert!(!help.contains("vayu relay"));
     assert!(help.contains("--profile DIRECTORY"));
 
     let invalid = Command::new(VAYU).arg("--not-a-command=test-secret").output().unwrap();
@@ -20,12 +21,39 @@ fn help_and_argument_errors() {
     assert!(!error.contains("test-secret"));
 }
 
+/// ### Keep relay startup separate from profile management
+#[test]
+fn client_and_daemon_reject_each_others_options() {
+    let old = Command::new(VAYU).args(["relay", "--help"]).output().unwrap();
+    assert!(!old.status.success());
+    assert!(String::from_utf8(old.stderr).unwrap().contains("vayud"));
+
+    let help = Command::new(VAYUD).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("vayud [--port PORT]"));
+    assert!(!help.contains("--profile"));
+
+    let invalid_options: &[&[&str]] =
+        &[&["--profile", "test-secret"], &["--port"], &["--port", "65536"], &["--port", "1", "--port", "2"]];
+    for &args in invalid_options {
+        let invalid = Command::new(VAYUD).args(args).output().unwrap();
+        assert!(!invalid.status.success());
+        let error = String::from_utf8(invalid.stderr).unwrap();
+        assert!(error.contains("Invalid arguments"));
+        assert!(!error.contains("test-secret"));
+    }
+    let zero = Command::new(VAYU).args(["--port", "0"]).output().unwrap();
+    assert!(!zero.status.success());
+    assert!(String::from_utf8(zero.stderr).unwrap().contains("Invalid arguments"));
+}
+
 /// ### Check that the relay entry point reports a port already in use
 #[test]
 fn relay_reports_a_bind_failure() {
     let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let output = Command::new(VAYU)
-        .args(["relay", "--port", &occupied.local_addr().unwrap().port().to_string()])
+    let output = Command::new(VAYUD)
+        .args(["--port", &occupied.local_addr().unwrap().port().to_string()])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -53,7 +81,7 @@ mod terminal {
 
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-    use super::VAYU;
+    use super::{VAYU, VAYUD};
 
     const TIMEOUT: Duration = Duration::from_secs(15);
     const PASSPHRASE: &str = "fixture-only passphrase '£'";
@@ -72,10 +100,11 @@ mod terminal {
         ///
         /// #### Arguments
         ///
-        /// * `arguments` - Arguments supplied to Vayu
-        fn start(arguments: &[&str]) -> Self {
+        /// * `binary` - Client or daemon built by Cargo
+        /// * `arguments` - Arguments supplied to that executable
+        fn start(binary: &str, arguments: &[&str]) -> Self {
             let pair = native_pty_system().openpty(PtySize::default()).unwrap();
-            let mut command = CommandBuilder::new(VAYU);
+            let mut command = CommandBuilder::new(binary);
             command.args(arguments);
             let child = pair.slave.spawn_command(command).unwrap();
             drop(pair.slave);
@@ -186,7 +215,7 @@ mod terminal {
         /// * `path` - Profile directory
         /// * `port` - Relay port
         fn client(path: &Path, port: &str) -> Self {
-            Self::start(&["--profile", path.to_str().unwrap(), "--port", port])
+            Self::start(VAYU, &["--profile", path.to_str().unwrap(), "--port", port])
         }
 
         #[cfg(feature = "sqlcipher")]
@@ -259,7 +288,7 @@ mod terminal {
 
     /// ### Use the relay binary and read its OS-assigned port
     fn relay() -> (Terminal, String) {
-        let mut relay = Terminal::start(&["relay", "--port", "0"]);
+        let mut relay = Terminal::start(VAYUD, &["--port", "0"]);
         relay.until("Relay listening on 127.0.0.1:");
         let port = relay.until("\n").trim().to_owned();
         (relay, port)

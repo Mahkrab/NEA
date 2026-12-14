@@ -6,13 +6,14 @@ Rust has a growing ecosystem of libraries and tools, making it effectient to bui
 
 # Building Vayu
 
-I am starting with one Cargo application in `Vayu`, within the same Git repository as my documentation. I have pinned Rust to `1.96.0` so the compiler and checks stay consistent. Rustup reads [rust-toolchain.toml](/rust-toolchain.toml) and installs that version when needed.
+I keep both executables in one Cargo package in `Vayu`, within the same Git repository as my documentation. I have pinned Rust to `1.98.1` so the compiler and checks stay consistent. Rustup reads [rust-toolchain.toml](/rust-toolchain.toml) and installs that version when needed.
 
 From the project root, I can run the application and checks with:
 
 ```zsh
 cd Vayu 
-cargo run --locked # Build and run the Vayu project
+cargo run --locked --bin vayud # Start the local relay
+cargo run --locked # Start the client in another terminal
 cargo fmt --all -- --check # Checks if files are formatted correctly without updating
 cargo clippy --all-targets --locked -- -D warnings # Runs the clippy linter on all targets
 cargo test --locked #  Executes all unit, integration and documentation tests
@@ -25,7 +26,7 @@ The [lockfile](/Vayu/Cargo.lock) records dependency versions, while generated fi
 
 I am developing Vayu on Ubuntu `24.04.5 LTS`, running through WSL2 on Windows. This lets me use a Linux environment for the project, with `zsh 5.9` as my shell. The Rust compiler and Cargo are both version `1.98.1`, and the application uses Rust edition `2024` (the most recent). The edition sets the language rules used by the project, while the compiler version is the version of Rust used to build it.
 
-I have kept the Rust application in `Vayu`, within the same git repository as the documentation, as this prevents having to deal with git submodules. This means the code and its evidence can be committed and tagged together, using the process above. [Vayu/src/main.rs](/Vayu/src/main.rs) is the starting point of the application. 
+I have kept the Rust application in `Vayu`, within the same git repository as the documentation, as this prevents having to deal with git submodules. This means the code and its evidence can be committed and tagged together, using the process above. [vayu.rs](/Vayu/src/bin/vayu.rs) starts the client. [vayud.rs](/Vayu/src/bin/vayud.rs) starts the relay.
 
 I use rustup to manage the Rust installation. To keep the compiler version consistent, I have added [rust-toolchain.toml](/rust-toolchain.toml) at the root of the repository:
 

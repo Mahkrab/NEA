@@ -120,7 +120,9 @@ Each client owns its profile and OpenMLS state. The terminal session acts on tha
 
 ### Example command-line session
 
-From the repository root I can build and install the current executable with:
+I use `vayu` for the client and `vayud` for the relay. The relay has no profile to unlock and can run under systemd without a terminal. Both use the same Rust library for the messages they exchange.
+
+I can install both from the repository root.
 
 ```zsh
 cargo install --path Vayu --locked
@@ -130,7 +132,7 @@ I start the relay and both clients in separate terminals. A single client can us
 
 ```zsh
 # Relay terminal
-vayu relay
+vayud
 
 # Bell's terminal
 vayu --profile ~/vayu-bell
