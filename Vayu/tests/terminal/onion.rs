@@ -2,7 +2,23 @@
 
 use std::{io, path::Path, time::Duration};
 
-use super::{VAYU, Terminal, PASSPHRASE};
+use super::{VAYU, Terminal, PASSPHRASE, CommandBuilder};
+
+/// ### Exercise plain `vayu` without touching the user's default profile
+///
+/// #### Arguments
+///
+/// * `path` - Temporary data directory, private to this test client
+/// * `arguments` - Additional options for this launch
+fn isolated(path: &Path, arguments: &[&str]) -> Terminal {
+    let mut command = CommandBuilder::new(VAYU);
+    #[cfg(target_os = "linux")]
+    command.env("XDG_DATA_HOME", path);
+    #[cfg(not(target_os = "linux"))]
+    command.args(["--profile", path.to_str().unwrap()]);
+    command.args(arguments);
+    Terminal::spawn(command)
+}
 
 /// ### Supply the trusted address privately before creating a disposable profile
 ///
@@ -11,7 +27,7 @@ use super::{VAYU, Terminal, PASSPHRASE};
 /// * `path` - Empty profile directory for one participant
 /// * `address` - Full onion hostname obtained over authenticated SSH
 fn remote(path: &Path, address: &str) -> Terminal {
-    let mut client = Terminal::start(VAYU, &["--profile", path.to_str().unwrap(), "--tor"]);
+    let mut client = isolated(path, &["--tor"]);
     client.hidden("address from a trusted channel: ", address);
     client
 }
@@ -26,6 +42,42 @@ fn invalid_onion_stops_before_profile_setup() {
     assert!(!output.contains("sensitive-invalid-host"));
     assert!(!path.exists());
     client.exit(false);
+}
+
+/// ### Never infer a local test relay when the profile or its route is missing
+#[test]
+fn missing_route_requires_setup() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("new");
+    let mut client = isolated(&path, &[]);
+    client.until("No relay saved.");
+    client.exit(false);
+    assert!(!path.exists());
+
+    let path = root.path().join("existing");
+    drop(vayu::profile::Profile::create(&path, PASSPHRASE).unwrap());
+    let mut client = Terminal::start(VAYU, &["--profile", path.to_str().unwrap()]);
+    client.hidden("Profile passphrase: ", PASSPHRASE);
+    client.until("No relay saved.");
+    client.exit(false);
+}
+
+/// ### A local test profile needs its port even when a Tor service is available
+#[test]
+fn local_profile_requires_explicit_port() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_relay, port) = super::relay();
+    let mut client = Terminal::create(directory.path(), &port);
+    client.line("/quit");
+    client.exit(true);
+    for flags in [&[][..], &["--tor"]] {
+        let mut args = vec!["--profile", directory.path().to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let mut client = Terminal::start(VAYU, &args);
+        client.hidden("Profile passphrase: ", PASSPHRASE);
+        client.until("Specify --port PORT.");
+        client.exit(false);
+    }
 }
 
 /// ### Open a fresh mailbox through the real Tor client
@@ -45,7 +97,21 @@ fn create(path: &Path, address: &str) -> Terminal {
     client
 }
 
-/// ### Exchange an MLS Welcome, two messages and both signed receipts over Tor
+/// ### Unlock a saved remote chat without supplying any relay options
+///
+/// #### Arguments
+///
+/// * `path` - Data directory used for the first login
+/// * `name` - Verified peer in the saved conversation
+fn reopen(path: &Path, name: &str) -> Terminal {
+    let mut client = isolated(path, &[]);
+    client.hidden("Profile passphrase: ", PASSPHRASE);
+    client.until_with_timeout("Connected to relay through Tor.", Duration::from_secs(110));
+    client.until(&format!("Resumed conversation with {name}."));
+    client
+}
+
+/// ### Exchange messages and receipts over Tor before and after reopening both profiles
 ///
 /// Read the hostname from stdin so it never appairs in the test command.
 /// The relay may retain signed receipts for these temporary mailboxes.
@@ -65,14 +131,29 @@ fn live_onion_exchange() {
     watson.verify("Bell", &bell_invite, &bell_fingerprint);
     bell.verify("Watson", &watson_invite, &watson_fingerprint);
     bell.line("/chat");
+    bell.until("Relay accepted the conversation invitation.");
     watson.until("Conversation with Bell ready.");
 
     bell.line("Tea is ready.");
+    bell.until("Relay accepted for forwarding. Message #1 awaiting receipt.");
     watson.until("Bell: Tea is ready.");
     bell.until("Message #1: recipient confirmed receipt.");
     watson.line("On my way.");
+    watson.until("Relay accepted for forwarding. Message #1 awaiting receipt.");
     bell.until("Watson: On my way.");
     watson.until("Message #1: recipient confirmed receipt.");
+
+    for mut client in [bell, watson] {
+        client.line("/quit");
+        client.exit(true);
+    }
+
+    let mut bell = reopen(&directory.path().join("bell"), "Watson");
+    let mut watson = reopen(&directory.path().join("watson"), "Bell");
+    bell.line("Back again.");
+    bell.until("Relay accepted for forwarding. Message #2 awaiting receipt.");
+    watson.until("Bell: Back again.");
+    bell.until("Message #2: recipient confirmed receipt.");
 
     for mut client in [bell, watson] {
         client.line("/quit");

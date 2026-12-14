@@ -58,3 +58,11 @@ I added `--tor` to the client. The [new connection code](/Vayu/src/relay/onion.r
 I ran [two copies of the Rust client](/Vayu/tests/terminal/onion.rs) with temporary profiles. Watson received “Tea is ready.” and Bell received “On my way.” Both senders got a signed receipt. The clients shared one machine and one Tor service, so I still need to try this on separate networks.
 
 At the moment I have to paste the address every time I use `--tor`. Next I'll save it with the profile.
+
+## Phase 3: remembering the relay
+
+I could reopen a chat without asking Watson for another invitation, but I still had to find the Pi's address every time. I added the [relay choice](/Vayu/src/profile/route.rs) to the encrypted profile. I only save the address once the relay has accepted the mailbox login. If I paste the wrong address and Tor can't reach it, I can try again.
+
+I closed both clients after the exchange and started each with just `vayu`. I entered their passphrases and both terminals resumed the chat. Bell sent “Back again.” and got a signed receipt for message #2.
+
+I also tried opening a Tor profile against a local relay. Vayu refused the connection. I use a separate profile with `--port` for local tests. Next I'll check what happens if Tor stops while I'm using the messenger.

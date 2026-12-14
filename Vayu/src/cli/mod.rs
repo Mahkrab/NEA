@@ -10,8 +10,8 @@ use std::{
 };
 
 use vayu::{
-    profile::Profile,
-    relay::{DEFAULT_PORT, OnionAddress, RelayConnection},
+    profile::{Profile, RelayRoute},
+    relay::{OnionAddress, RelayConnection},
 };
 use zeroize::Zeroizing;
 
@@ -26,8 +26,8 @@ Usage:
 
 The client creates or opens its default profile and prompts for a hidden passphrase.
 Use --profile DIRECTORY for a separate identity.
-Use --tor to enter a trusted onion address for this session. Tor must listen on 127.0.0.1:9050.
-Without --tor the client uses a local vayud on 127.0.0.1, port 7000 unless --port is given.
+Use --tor once to save the trusted onion address after login. Then run vayu to reconnect.
+Tor must listen on 127.0.0.1:9050. For local tests use a separate profile and --port PORT.
 
 Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Reconnecting collects waiting messages automatically. Both clients must be online to start a chat.
@@ -42,6 +42,8 @@ pub(super) enum CliError {
     Terminal,
     PassphrasesDiffer,
     RelayMoved,
+    RelayRequired,
+    LocalPortRequired,
     ConnectRelay(vayu::Error),
     RelayLost(vayu::Error),
     Profile(vayu::Error),
@@ -55,12 +57,16 @@ impl fmt::Display for CliError {
             Self::Terminal => f.write_str("A terminal is required for hidden input."),
             Self::PassphrasesDiffer => f.write_str("The passphrases do not match."),
             Self::RelayMoved => f.write_str("Start the relay with vayud [--port PORT]."),
+            Self::RelayRequired => {
+                f.write_str("No relay saved. Use --tor to set up Tor or --port PORT for local tests.")
+            }
+            Self::LocalPortRequired => f.write_str("This is a local test profile. Specify --port PORT."),
             Self::ConnectRelay(vayu::Error::RelayIo(_)) => {
                 f.write_str("Could not connect. Check that the relay is running and try again.")
             }
             Self::ConnectRelay(error) => write!(f, "Could not connect. {error}"),
             Self::RelayLost(error) => {
-                write!(f, "Relay connection lost. Reconnect using the same relay option. {error}")
+                write!(f, "Relay connection lost. Reopen the profile to reconnect. {error}")
             }
             Self::Profile(error) => error.fmt(f),
             Self::Io(error) => write!(f, "Terminal I/O failed ({})", error.kind()),
@@ -86,6 +92,7 @@ impl From<io::Error> for CliError {
 ///
 /// * `CliError::Usage` for invalid command-line arguments
 /// * `CliError::RelayMoved` for the old relay command
+/// * `CliError::RelayRequired` or `CliError::LocalPortRequired` if a route needs explicit setup
 /// * Profile, relay or terminal errors prevent startup
 pub(super) fn run() -> Result<()> {
     let mut arguments = env::args_os().skip(1);
@@ -119,26 +126,53 @@ pub(super) fn run() -> Result<()> {
             _ => return Err(CliError::Usage),
         }
     }
-    // Ask before opening a profile. Neither a missing address nor a typo
-    // should cause a remote session to connect to the local test relay.
-    let onion = if tor { Some(prompt_onion()?) } else { None };
-
     let directory = match profile {
         Some(directory) => directory,
         None => Profile::default_directory()?,
     };
-    let Some(profile) = open_profile(&directory)? else { return Ok(()) };
-    let connection = match onion {
-        Some(address) => {
-            println!("Connecting through Tor...");
-            RelayConnection::connect_onion(&address, TOR_PORT, &profile)
-        }
-        None => RelayConnection::connect(port.unwrap_or(DEFAULT_PORT), &profile),
+    let exists = Profile::exists(&directory)?;
+    // Check a first address before creating a file. For existing profiles
+    // unlock the database first so we can reuse a saved address.
+    let first_address = if !exists && tor { Some(prompt_onion()?) } else { None };
+    if !exists && !tor && port.is_none() {
+        return Err(CliError::RelayRequired);
     }
-    .map_err(CliError::ConnectRelay)?;
-    let route = if tor { "relay through Tor" } else { "local relay" };
-    println!("Connected to {route}. Type /help for commands.");
+    let Some(profile) = open_profile(&directory)? else { return Ok(()) };
+    let connection = if let Some(port) = port {
+        let connection = RelayConnection::connect(port, &profile).map_err(CliError::ConnectRelay)?;
+        println!("Connected to local relay. Type /help for commands.");
+        connection
+    } else {
+        connect_remote(&profile, tor, first_address)?
+    };
     session::run(profile, connection)
+}
+
+/// ### Reuse the encrypted address or finish explicit Tor setup
+///
+/// #### Arguments
+///
+/// * `profile` - Unlocked profile for this session
+/// * `setup` - Whether the user requested setup with `--tor`
+/// * `first_address` - Address already checked before creating a new profile
+///
+/// #### Errors
+///
+/// * `CliError::LocalPortRequired` if this profile belongs to a local test
+/// * `CliError::RelayRequired` for an unconfigured profile without `--tor`
+/// * Profile, prompt and connection errors stop the session before any retries
+fn connect_remote(profile: &Profile, setup: bool, first_address: Option<OnionAddress>) -> Result<RelayConnection> {
+    let address = match (profile.relay_route()?, first_address) {
+        (Some(RelayRoute::Local), _) => return Err(CliError::LocalPortRequired),
+        (_, Some(checked)) => checked,
+        (Some(RelayRoute::Tor(saved)), _) => saved,
+        (None, None) if setup => prompt_onion()?,
+        (None, None) => return Err(CliError::RelayRequired),
+    };
+    println!("Connecting through Tor...");
+    let connection = RelayConnection::connect_onion(&address, TOR_PORT, profile).map_err(CliError::ConnectRelay)?;
+    println!("Connected to relay through Tor. Type /help for commands.");
+    Ok(connection)
 }
 
 /// ### Read the full onion hostname without echoing it or putting it in shell history

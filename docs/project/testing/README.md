@@ -89,3 +89,9 @@ ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
 ```
 
 Both clients logged in, verified each other's invitations and exchanged messages. Each sender saw `Message #1: recipient confirmed receipt.` I run this test separately because it uses a real relay. The checks for [O11 and O12](/docs/project/analysis/README.md#objectives-and-success-criteria) still need separate networks and deliberate Tor outages.
+
+### Reopening a remote profile
+
+I gave each client a temporary default data directory on Linux. This let me start both with just `vayu` without touching my own profile. On the first run Watson timed out waiting for Bell's first message, before I reached the restart. I added a check for the relay's reply to each send so I could see which step failed. The next two runs passed, including the exchange after reopening. I couldn't establish what caused the first timeout.
+
+In the [profile tests](/Vayu/tests/unit/route.rs) I upgraded an older chat and compared the pending ciphertext before and after. The bytes matched. I also tried an empty address, an invalid hostname and a missing database column. All three stopped the profile opening. A [rejected mailbox login](/Vayu/tests/onion.rs) left the relay choice unset.

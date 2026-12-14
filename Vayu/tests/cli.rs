@@ -111,9 +111,18 @@ mod terminal {
         /// * `binary` - Client or daemon built by Cargo
         /// * `arguments` - Arguments supplied to that executable
         fn start(binary: &str, arguments: &[&str]) -> Self {
-            let pair = native_pty_system().openpty(PtySize::default()).unwrap();
             let mut command = CommandBuilder::new(binary);
             command.args(arguments);
+            Self::spawn(command)
+        }
+
+        /// ### Start a test command with its own terminal and output reader
+        ///
+        /// #### Arguments
+        ///
+        /// * `command` - Executable, arguments and optional isolated profile environment
+        fn spawn(command: CommandBuilder) -> Self {
+            let pair = native_pty_system().openpty(PtySize::default()).unwrap();
             let child = pair.slave.spawn_command(command).unwrap();
             drop(pair.slave);
             let mut reader = pair.master.try_clone_reader().unwrap();

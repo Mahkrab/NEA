@@ -13,7 +13,7 @@ From the project root, I can run the application and checks with:
 ```zsh
 cd Vayu 
 cargo run --locked --bin vayud # Start the local relay
-cargo run --locked # Start the client in another terminal
+cargo run --locked -- --profile ~/vayu-local --port 7000 # Local test client in another terminal
 cargo fmt --all -- --check # Checks if files are formatted correctly without updating
 cargo clippy --all-targets --locked -- -D warnings # Runs the clippy linter on all targets
 cargo test --locked #  Executes all unit, integration and documentation tests

@@ -40,7 +40,11 @@ mod proxy {
         net::{TcpStream, TcpListener, Shutdown},
     };
 
-    use vayu::{Error, profile::Profile, relay::RelayConnection};
+    use vayu::{
+        Error,
+        profile::{Profile, RelayRoute},
+        relay::RelayConnection,
+    };
 
     use super::HOST;
 
@@ -106,6 +110,27 @@ mod proxy {
             .unwrap();
             assert!(connection.mailbox_address() == profile.mailbox_address());
         }
+        drop(profile);
+        let profile = Profile::open(directory.path(), "fixture").unwrap();
+        assert!(profile.relay_route().unwrap() == Some(RelayRoute::Tor(HOST.parse().unwrap())));
+        assert!(matches!(RelayConnection::connect(7000, &profile), Err(Error::RelayChanged)));
+    }
+
+    /// ### A SOCKS success alone must never save a relay
+    #[test]
+    fn failed_mailbox_login_leaves_setup_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::create(directory.path(), "fixture").unwrap();
+        let rejected = connect(&profile, |mut socket| {
+            request(&mut socket);
+            socket.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            socket.write_all(&[0, 0, 0, 34, 6, 8]).unwrap();
+            socket.write_all(&[42; 32]).unwrap();
+            socket.read_exact(&mut [0; 102]).unwrap();
+            socket.write_all(&[0, 0, 0, 2, 6, 10]).unwrap();
+        });
+        assert!(matches!(rejected, Err(Error::RelayAuthenticationFailed)));
+        assert!(profile.relay_route().unwrap().is_none());
     }
 
     /// ### Return a proxy error if the selected loopback port has no listener
@@ -118,6 +143,7 @@ mod proxy {
         drop(proxy);
         let result = RelayConnection::connect_onion(&HOST.parse().unwrap(), port, &profile);
         assert!(matches!(result, Err(Error::TorIo(_))));
+        assert!(profile.relay_route().unwrap().is_none());
     }
 
     /// ### Never send a login after an unsupported method or failed CONNECT

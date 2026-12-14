@@ -24,7 +24,7 @@ use std::{
 
 use crate::{
     Error, Result,
-    profile::{Profile, MailboxAddress},
+    profile::{Profile, RelayRoute, MailboxAddress},
 };
 use frame::Kind;
 
@@ -89,15 +89,18 @@ impl RelayConnection {
     ///
     /// #### Errors
     ///
+    /// * [`Error::RelayChanged`] if the profile is already bound to Tor
+    /// * [`Error::InvalidOnionAddress`] if the saved address is damaged
     /// * [`Error::RelayIo`] if the connection or login exchange fails
-    /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if the signing key cannot be loaded
+    /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if the route or signing key cannot be accessed
     /// * [`Error::RelayAuthenticationFailed`] if the relay rejects the proof
     /// * [`Error::MailboxInUse`] if this mailbox is already connected
     /// * [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] for an invalid reply
     pub fn connect(port: u16, profile: &Profile) -> Result<Self> {
+        profile.check_route(&RelayRoute::Local)?;
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let stream = TcpStream::connect_timeout(&address.into(), IO_TIMEOUT).map_err(Error::RelayIo)?;
-        Self::register(stream, profile)
+        Self::register(stream, profile, &RelayRoute::Local)
     }
 
     /// ### Log in through a separately installed Tor service
@@ -113,11 +116,14 @@ impl RelayConnection {
     ///
     /// #### Errors
     ///
+    /// * [`Error::RelayChanged`] if this profile already uses a different relay
     /// * [`Error::TorIo`] if the proxy is unavailable or the negotiation times out
     /// * [`Error::InvalidTorReply`] or [`Error::TorRejected`] if the proxy cannot open the tunnel
     /// * The same mailbox and relay errors as [`Self::connect`] once connected
     pub fn connect_onion(address: &OnionAddress, socks_port: u16, profile: &Profile) -> Result<Self> {
-        Self::register(address.open(socks_port)?, profile)
+        let route = RelayRoute::Tor(address.clone());
+        profile.check_route(&route)?;
+        Self::register(address.open(socks_port)?, profile, &route)
     }
 
     /// ### Use the same mailbox proof and frame timeouts on both routes
@@ -126,14 +132,16 @@ impl RelayConnection {
     ///
     /// * `stream` - Connected socket ready for Vayu frames
     /// * `profile` - Owner of the mailbox signing key
+    /// * `route` - Relay to remember only after the login succeeds
     ///
     /// #### Errors
     ///
     /// * [`Error::RelayIo`] for socket errors, or the login errors listed on [`Self::connect`]
-    fn register(stream: TcpStream, profile: &Profile) -> Result<Self> {
+    fn register(stream: TcpStream, profile: &Profile, route: &RelayRoute) -> Result<Self> {
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
         let session = login::register(&stream, profile)?;
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
+        profile.remember_route(route)?;
         Ok(Self { stream, session })
     }
 

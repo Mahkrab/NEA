@@ -61,6 +61,8 @@ pub enum Error {
     InvalidMessageText(Utf8Error),
     /// The hostname is not a valid v3 onion address.
     InvalidOnionAddress,
+    /// The requested relay differs from the one chosen for this profile.
+    RelayChanged,
     /// A local Tor proxy connection or negotiation failed.
     TorIo(io::Error),
     /// The proxy did not speak the expected SOCKS5 protocol.
@@ -139,6 +141,7 @@ impl fmt::Display for Error {
             Self::ExpectedApplicationMessage => "Expected an encrypted application message",
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
             Self::InvalidOnionAddress => "Invalid v3 onion address. Check the full hostname with the relay operator",
+            Self::RelayChanged => "This profile uses a different relay. Use a separate profile for another relay",
             Self::TorIo(_) => "Could not reach the relay through Tor. Check the local SOCKS5 proxy",
             Self::InvalidTorReply => "Unexpected response from the local Tor proxy",
             Self::TorRejected => "Tor could not open the tasty onion service. Check the address and relay",

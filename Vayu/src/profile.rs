@@ -11,6 +11,7 @@ mod tests;
 mod contacts;
 mod delivery;
 mod mailbox;
+mod route;
 mod store;
 
 use std::{
@@ -27,6 +28,7 @@ use crate::{Error, Result, client::Client};
 use store::Provider;
 
 pub use contacts::{ContactStatus, fingerprint};
+pub use route::RelayRoute;
 pub use mailbox::MailboxAddress;
 pub use delivery::PendingMessage;
 
@@ -102,7 +104,7 @@ impl Profile {
                 params![client.identifier(), client.contact_key()],
             )?;
             store::add_mailbox(&tx)?;
-            store::upgrade_delivery(&tx)?;
+            store::upgrade(&tx)?;
             tx.commit()?;
             connection.close().map_err(|(_, error)| error)?;
         }
@@ -117,7 +119,7 @@ impl Profile {
 
     /// ### Unlock an existing profile
     ///
-    /// Older profiles gain a mailbox in the same transaction that checks their identity.
+    /// Upgrade older profiles and validate their saved route in the same transaction as the identity checks.
     ///
     /// #### Arguments
     ///
@@ -132,6 +134,7 @@ impl Profile {
     /// * [`Error::ProfileKeySetupFailed`] if SQLCipher cannot apply the passphrase
     /// * [`Error::ProfileUnlock`] if the passphrase is wrong or the database cannot be read
     /// * [`Error::UnsupportedProfile`] if the schema version is unsupported
+    /// * [`Error::InvalidOnionAddress`] if the saved relay cannot be validated
     /// * [`Error::MailboxKeyUnavailable`] if a saved mailbox key is missing or inconsistent
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if required
     ///   MLS records are missing or the signing key is unreadable
@@ -145,7 +148,8 @@ impl Profile {
             store::add_mailbox(&tx)?;
         }
         let mailbox = mailbox::load(&tx)?;
-        store::upgrade_delivery(&tx)?;
+        store::upgrade(&tx)?;
+        route::load(&tx)?;
         delivery::expire(&tx)?;
         tx.commit()?;
         Ok(Self { connection, mailbox })

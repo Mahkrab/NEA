@@ -21,6 +21,7 @@ const CIRCUIT_TIMEOUT: Duration = Duration::from_secs(90);
 ///
 /// The checksum catches copying errors. Only a trusted source can tell the
 /// user which service belongs to their relay. Keep the address out of logs.
+#[derive(Clone, PartialEq, Eq)]
 pub struct OnionAddress(String);
 
 impl FromStr for OnionAddress {
@@ -60,6 +61,11 @@ impl FromStr for OnionAddress {
 }
 
 impl OnionAddress {
+    /// ### Return the canonical hostname for storage inside the encrypted profile
+    pub(crate) fn hostname(&self) -> &str {
+        &self.0
+    }
+
     /// ### Connect only to the local proxy and pass the hostname to Tor
     /// execute order 66
     /// #### Arguments
