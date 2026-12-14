@@ -88,10 +88,27 @@ ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
   cargo test --locked --manifest-path Vayu/Cargo.toml --test cli live_onion_exchange -- --ignored
 ```
 
-Both clients logged in, verified each other's invitations and exchanged messages. Each sender saw `Message #1: recipient confirmed receipt.` I run this test separately because it uses a real relay. The checks for [O11 and O12](/docs/project/analysis/README.md#objectives-and-success-criteria) still need separate networks and deliberate Tor outages.
+Both clients logged in, verified each other's invitations and exchanged messages. Each sender saw `Message #1: recipient confirmed receipt.` I run this test separately because it uses a real relay. Both clients used the same network, so I still need to check [O11](/docs/project/analysis/README.md#objectives-and-success-criteria) on separate networks.
 
 ### Reopening a remote profile
 
 I gave each client a temporary default data directory on Linux. This let me start both with just `vayu` without touching my own profile. On the first run Watson timed out waiting for Bell's first message, before I reached the restart. I added a check for the relay's reply to each send so I could see which step failed. The next two runs passed, including the exchange after reopening. I couldn't establish what caused the first timeout.
 
 In the [profile tests](/Vayu/tests/unit/route.rs) I upgraded an older chat and compared the pending ciphertext before and after. The bytes matched. I also tried an empty address, an invalid hostname and a missing database column. All three stopped the profile opening. A [rejected mailbox login](/Vayu/tests/onion.rs) left the relay choice unset.
+
+### O12: stopping Tor
+
+I wanted to know where Vayu tried to connect when Tor stopped. For the [outage test](/Vayu/tests/terminal/outage.rs) I used `strace` on Linux to record the sockets each client opened and where it tried to connect. I left my usual Tor service running on port 9050 so I'd also spot a switch back to the default port.
+
+I ran this from the project root with `tor` and `strace` on my path.
+
+```zsh
+ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
+  cargo test --locked --manifest-path Vayu/Cargo.toml --test cli live_tor_outage -- --ignored
+```
+
+My first run stopped when I tried to reopen the profiles. I'd built Vayu without SQLCipher during the test, replacing the executable it was using. On the next run Watson waited 90 seconds for Tor to reopen the connection and timed out. I couldn't tell why, so I kept the same time limit and repeated the test.
+
+The repeat passed. I checked six client launches, covering the first login with Tor stopped, both sides of the interrupted chat, Bell reopening while offline and both clients reconnecting. Each opened one TCP socket and tried only the chosen port on `127.0.0.1`. I saw no direct relay connection or local DNS request from Vayu. This check covers the client processes on this machine. Tor makes its own connections separately.
+
+Bell's message stayed unconfirmed until I restarted Tor and reopened the profiles. Watson received “Waiting for Tor” and Bell got a signed receipt for message #1. I tried `/retry` again and saw `No messages awaiting confirmation.`

@@ -66,3 +66,13 @@ I could reopen a chat without asking Watson for another invitation, but I still 
 I closed both clients after the exchange and started each with just `vayu`. I entered their passphrases and both terminals resumed the chat. Bell sent “Back again.” and got a signed receipt for message #2.
 
 I also tried opening a Tor profile against a local relay. Vayu refused the connection. I use a separate profile with `--port` for local tests. Next I'll check what happens if Tor stops while I'm using the messenger.
+
+## Phase 4: what happens if Tor stops?
+
+When I first tried to connect, the error left me wondering whether to check Tor on my machine or the relay on the Pi. Vayu now tells me if it can't reach the local proxy. I added `--socks-port` so I could [stop a second copy of Tor](/Vayu/tests/terminal/outage.rs) without interrupting the one I normally use.
+
+I paused Tor just before Bell sent “Waiting for Tor”. Bell saw `Relay acceptance is unconfirmed.` Both clients lost their connection and I couldn't reopen Bell's chat while Tor was down.
+
+Once Tor was back I reopened both profiles. Vayu retried the message for me, Watson received it and Bell got a signed receipt. When I typed `/retry` there was nothing left to send.
+
+I [checked the connections](/docs/project/testing/README.md#o12-stopping-tor) as well. Each copy of Vayu only tried the port I'd given it. Next I'll put Bell and Watson on separate networks and check what the Pi can see.

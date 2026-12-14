@@ -63,7 +63,9 @@ pub enum Error {
     InvalidOnionAddress,
     /// The requested relay differs from the one chosen for this profile.
     RelayChanged,
-    /// A local Tor proxy connection or negotiation failed.
+    /// No connection could be made to the local SOCKS listener.
+    TorUnavailable(io::Error),
+    /// The proxy connection failed during negotiation.
     TorIo(io::Error),
     /// The proxy did not speak the expected SOCKS5 protocol.
     InvalidTorReply,
@@ -142,7 +144,10 @@ impl fmt::Display for Error {
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
             Self::InvalidOnionAddress => "Invalid v3 onion address. Check the full hostname with the relay operator",
             Self::RelayChanged => "This profile uses a different relay. Use a separate profile for another relay",
-            Self::TorIo(_) => "Could not reach the relay through Tor. Check the local SOCKS5 proxy",
+            Self::TorUnavailable(_) => {
+                "Cannot reach the local Tor proxy. Start Tor or check --socks-port (default 9050)"
+            }
+            Self::TorIo(_) => "Tor timed out or the connection to the proxy was interrupted. Try again",
             Self::InvalidTorReply => "Unexpected response from the local Tor proxy",
             Self::TorRejected => "Tor could not open the tasty onion service. Check the address and relay",
             Self::RelayIo(_) => "A relay connection operation failed",
@@ -174,7 +179,9 @@ impl StdError for Error {
         match self {
             Self::Database(source) | Self::ProfileOpen(source) | Self::ProfileUnlock(source) => Some(source),
             Self::InvalidMessageText(source) => Some(source),
-            Self::Io(source) | Self::TorIo(source) | Self::RelayIo(source) => Some(source),
+            Self::Io(source) | Self::TorUnavailable(source) | Self::TorIo(source) | Self::RelayIo(source) => {
+                Some(source)
+            }
             Self::OpenMls { source, .. } => Some(source.as_ref()),
             _ => None,
         }

@@ -44,7 +44,16 @@ fn client_and_daemon_reject_each_others_options() {
         assert!(error.contains("Invalid arguments"));
         assert!(!error.contains("test-secret"));
     }
-    for args in [&["--tor", "--port", "7000"][..], &["--port", "7000", "--tor"], &["--tor", "--tor"]] {
+    for args in [
+        &["--tor", "--port", "7000"][..],
+        &["--port", "7000", "--tor"],
+        &["--tor", "--tor"],
+        &["--socks-port", "0"],
+        &["--socks-port", "65536"],
+        &["--socks-port", "9050", "--port", "7000"],
+        &["--port", "7000", "--socks-port", "9050"],
+        &["--socks-port", "9050", "--socks-port", "9150"],
+    ] {
         let result = Command::new(VAYU).args(args).output().unwrap();
         assert!(!result.status.success());
         assert!(String::from_utf8(result.stderr).unwrap().contains("Invalid arguments"));
@@ -76,6 +85,8 @@ mod terminal {
     mod interrupted;
     #[cfg(feature = "sqlcipher")]
     mod onion;
+    #[cfg(all(target_os = "linux", feature = "sqlcipher"))]
+    mod outage;
     #[cfg(feature = "sqlcipher")]
     mod resume;
 

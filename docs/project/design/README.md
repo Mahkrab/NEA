@@ -107,7 +107,9 @@ I run [Tor](/tools/relay/vayu-onion.service) and [Vayu](/tools/relay/vayu-relay.
 
 I set up a remote profile with `vayu --tor`. I get the full onion address from the relay operator through a channel I trust. For my Pi I use SSH. I paste it at a hidden prompt so it stays out of my shell history. The [v3 address checksum](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html) helps catch typing mistakes. Someone else's relay could have a perfectly valid address too, which is why I check where it came from.
 
-I trust the Tor service on my machine to reach that address. Vayu opens a socket to `127.0.0.1:9050` and gives Tor the hostname and port 7000 in a [SOCKS5 request](https://spec.torproject.org/socks-extensions.html). This keeps the name out of the local DNS resolver. If Tor refuses the request, Vayu stops. Only after Tor connects does Vayu answer the relay's mailbox challenge.
+I trust the Tor service on my machine to reach that address. By default Vayu opens a socket to `127.0.0.1:9050` and gives Tor the hostname and port 7000 in a [SOCKS5 request](https://spec.torproject.org/socks-extensions.html). This keeps the name out of the local DNS resolver. If Tor refuses the request, Vayu stops. Only after Tor connects does Vayu answer the relay's mailbox challenge.
+
+If I run Tor on a different port I can use `--socks-port` for that session. Vayu still connects to `127.0.0.1`. I keep this separate from `--port`, which connects straight to a local test relay.
 
 After the first successful login I save the checked address. Next time I run `vayu`, unlock my profile and let Vayu check the saved address again before connecting. If I've chosen a different directory I still pass `--profile`. A missing or damaged address stops the connection. I use a separate profile for local tests so a pending message can't accidentally be retried through a test relay.
 

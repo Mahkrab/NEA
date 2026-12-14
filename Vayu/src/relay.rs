@@ -117,7 +117,8 @@ impl RelayConnection {
     /// #### Errors
     ///
     /// * [`Error::RelayChanged`] if this profile already uses a different relay
-    /// * [`Error::TorIo`] if the proxy is unavailable or the negotiation times out
+    /// * [`Error::TorUnavailable`] if the local SOCKS listener cannot be reached
+    /// * [`Error::TorIo`] if proxy negotiation is interrupted or times out
     /// * [`Error::InvalidTorReply`] or [`Error::TorRejected`] if the proxy cannot open the tunnel
     /// * The same mailbox and relay errors as [`Self::connect`] once connected
     pub fn connect_onion(address: &OnionAddress, socks_port: u16, profile: &Profile) -> Result<Self> {

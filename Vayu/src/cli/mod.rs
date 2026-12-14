@@ -22,12 +22,13 @@ const TOR_PORT: u16 = 9050;
 const HELP: &str = "Vayu encrypted messenger
 
 Usage:
-  vayu [--profile DIRECTORY] [--tor | --port PORT]
+  vayu [--profile DIRECTORY] [--tor] [--socks-port PORT | --port PORT]
 
 The client creates or opens its default profile and prompts for a hidden passphrase.
 Use --profile DIRECTORY for a separate identity.
 Use --tor once to save the trusted onion address after login. Then run vayu to reconnect.
-Tor must listen on 127.0.0.1:9050. For local tests use a separate profile and --port PORT.
+Tor listens on 127.0.0.1:9050 by default. Use --socks-port for another local Tor port.
+For local tests use a separate profile and --port PORT without Tor options.
 
 Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Reconnecting collects waiting messages automatically. Both clients must be online to start a chat.
@@ -99,6 +100,7 @@ pub(super) fn run() -> Result<()> {
     let mut tor = false;
     let mut profile = None;
     let mut port = None;
+    let mut socks_port = None;
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("-h" | "--help") => {
@@ -114,14 +116,17 @@ pub(super) fn run() -> Result<()> {
                 profile = Some(PathBuf::from(directory));
             }
             Some("--tor") if !tor && port.is_none() => tor = true,
-            Some("--port") if !tor && port.is_none() => {
-                port = Some(
-                    arguments
-                        .next()
-                        .and_then(|value| value.to_str()?.parse::<u16>().ok())
-                        .filter(|value| *value != 0)
-                        .ok_or(CliError::Usage)?,
-                );
+            Some(flag @ ("--port" | "--socks-port")) if port.is_none() && socks_port.is_none() => {
+                let number = arguments
+                    .next()
+                    .and_then(|value| value.to_str()?.parse::<u16>().ok())
+                    .filter(|value| *value != 0)
+                    .ok_or(CliError::Usage)?;
+                match flag {
+                    "--socks-port" => socks_port = Some(number),
+                    _ if !tor => port = Some(number),
+                    _ => return Err(CliError::Usage),
+                }
             }
             _ => return Err(CliError::Usage),
         }
@@ -143,7 +148,7 @@ pub(super) fn run() -> Result<()> {
         println!("Connected to local relay. Type /help for commands.");
         connection
     } else {
-        connect_remote(&profile, tor, first_address)?
+        connect_remote(&profile, tor, first_address, socks_port.unwrap_or(TOR_PORT))?
     };
     session::run(profile, connection)
 }
@@ -155,13 +160,19 @@ pub(super) fn run() -> Result<()> {
 /// * `profile` - Unlocked profile for this session
 /// * `setup` - Whether the user requested setup with `--tor`
 /// * `first_address` - Address already checked before creating a new profile
+/// * `socks_port` - Local proxy port for this run only
 ///
 /// #### Errors
 ///
 /// * `CliError::LocalPortRequired` if this profile belongs to a local test
 /// * `CliError::RelayRequired` for an unconfigured profile without `--tor`
 /// * Profile, prompt and connection errors stop the session before any retries
-fn connect_remote(profile: &Profile, setup: bool, first_address: Option<OnionAddress>) -> Result<RelayConnection> {
+fn connect_remote(
+    profile: &Profile,
+    setup: bool,
+    first_address: Option<OnionAddress>,
+    socks_port: u16,
+) -> Result<RelayConnection> {
     let address = match (profile.relay_route()?, first_address) {
         (Some(RelayRoute::Local), _) => return Err(CliError::LocalPortRequired),
         (_, Some(checked)) => checked,
@@ -170,7 +181,7 @@ fn connect_remote(profile: &Profile, setup: bool, first_address: Option<OnionAdd
         (None, None) => return Err(CliError::RelayRequired),
     };
     println!("Connecting through Tor...");
-    let connection = RelayConnection::connect_onion(&address, TOR_PORT, profile).map_err(CliError::ConnectRelay)?;
+    let connection = RelayConnection::connect_onion(&address, socks_port, profile).map_err(CliError::ConnectRelay)?;
     println!("Connected to relay through Tor. Type /help for commands.");
     Ok(connection)
 }

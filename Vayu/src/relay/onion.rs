@@ -74,12 +74,13 @@ impl OnionAddress {
     ///
     /// #### Errors
     ///
+    /// * [`Error::TorUnavailable`] if the local listener cannot be reached
     /// * [`Error::TorIo`] if the socket fails or the proxy takes too long
     /// * [`Error::InvalidTorReply`] for an unsupported method or malformed response
     /// * [`Error::TorRejected`] if the proxy cannot connect to the service
     pub(super) fn open(&self, port: u16) -> Result<TcpStream> {
         let proxy = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-        let mut socket = TcpStream::connect_timeout(&proxy.into(), IO_TIMEOUT).map_err(Error::TorIo)?;
+        let mut socket = TcpStream::connect_timeout(&proxy.into(), IO_TIMEOUT).map_err(Error::TorUnavailable)?;
         socket.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::TorIo)?;
         socket.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::TorIo)?;
 

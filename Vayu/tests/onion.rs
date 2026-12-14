@@ -142,7 +142,7 @@ mod proxy {
         let port = proxy.local_addr().unwrap().port();
         drop(proxy);
         let result = RelayConnection::connect_onion(&HOST.parse().unwrap(), port, &profile);
-        assert!(matches!(result, Err(Error::TorIo(_))));
+        assert!(matches!(result, Err(Error::TorUnavailable(_))));
         assert!(profile.relay_route().unwrap().is_none());
     }
 
