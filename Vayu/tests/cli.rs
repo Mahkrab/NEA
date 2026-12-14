@@ -13,6 +13,7 @@ fn help_and_argument_errors() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(!help.contains("vayu relay"));
     assert!(help.contains("--profile DIRECTORY"));
+    assert!(help.contains("--tor"));
 
     let invalid = Command::new(VAYU).arg("--not-a-command=test-secret").output().unwrap();
     assert!(!invalid.status.success());
@@ -43,6 +44,11 @@ fn client_and_daemon_reject_each_others_options() {
         assert!(error.contains("Invalid arguments"));
         assert!(!error.contains("test-secret"));
     }
+    for args in [&["--tor", "--port", "7000"][..], &["--port", "7000", "--tor"], &["--tor", "--tor"]] {
+        let result = Command::new(VAYU).args(args).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr).unwrap().contains("Invalid arguments"));
+    }
     let zero = Command::new(VAYU).args(["--port", "0"]).output().unwrap();
     assert!(!zero.status.success());
     assert!(String::from_utf8(zero.stderr).unwrap().contains("Invalid arguments"));
@@ -68,6 +74,8 @@ fn relay_reports_a_bind_failure() {
 mod terminal {
     #[cfg(feature = "sqlcipher")]
     mod interrupted;
+    #[cfg(feature = "sqlcipher")]
+    mod onion;
     #[cfg(feature = "sqlcipher")]
     mod resume;
 
@@ -128,7 +136,17 @@ mod terminal {
         ///
         /// * `expected` - Text to wait for in terminal output
         fn until(&mut self, expected: &str) -> String {
-            let deadline = Instant::now() + TIMEOUT;
+            self.until_with_timeout(expected, TIMEOUT)
+        }
+
+        /// ### Allow extra time for Tor to build a circuit in the live test
+        ///
+        /// #### Arguments
+        ///
+        /// * `expected` - Output marking the end of the wait
+        /// * `timeout` - Maximum wait for this prompt
+        fn until_with_timeout(&mut self, expected: &str, timeout: Duration) -> String {
+            let deadline = Instant::now() + timeout;
             loop {
                 if let Some(offset) = self
                     .pending

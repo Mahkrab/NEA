@@ -76,3 +76,16 @@ I ran the [two test builds](/docs/project/testing/README.md#repeating-the-tests)
 ```zsh
 cargo test --locked --manifest-path Vayu/Cargo.toml --test cli interrupted_exchange
 ```
+
+## Milestone 4: connecting through Tor
+
+I used a [stand-in for Tor](/Vayu/tests/onion.rs) to inspect the request. It received the full onion hostname and port 7000. I tried a refused connection, an unsupported login method and a truncated reply. In each case Vayu stopped before sending a mailbox proof. I also sent a valid reply and the relay challenge together to check that Vayu read exactly the right number of bytes.
+
+For the [live test](/Vayu/tests/terminal/onion.rs) I checked the Pi's hostname against my backup over SSH. I passed the address straight to the test without storing it in the repository. With Tor listening on `127.0.0.1:9050`, I can repeat the exchange from the project root.
+
+```zsh
+ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
+  cargo test --locked --manifest-path Vayu/Cargo.toml --test cli live_onion_exchange -- --ignored
+```
+
+Both clients logged in, verified each other's invitations and exchanged messages. Each sender saw `Message #1: recipient confirmed receipt.` I run this test separately because it uses a real relay. The checks for [O11 and O12](/docs/project/analysis/README.md#objectives-and-success-criteria) still need separate networks and deliberate Tor outages.

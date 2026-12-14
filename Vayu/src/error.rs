@@ -59,6 +59,14 @@ pub enum Error {
     ExpectedApplicationMessage,
     /// Authenticated plaintext is not UTF-8. Only the decoding location is retained.
     InvalidMessageText(Utf8Error),
+    /// The hostname is not a valid v3 onion address.
+    InvalidOnionAddress,
+    /// A local Tor proxy connection or negotiation failed.
+    TorIo(io::Error),
+    /// The proxy did not speak the expected SOCKS5 protocol.
+    InvalidTorReply,
+    /// The proxy refused the request to open an onion connection.
+    TorRejected,
     /// A relay socket or worker operation failed.
     RelayIo(io::Error),
     /// The relay rejected the mailbox proof.
@@ -130,6 +138,10 @@ impl fmt::Display for Error {
             Self::WelcomeConversationMismatch => "The Welcome does not match the expected conversation",
             Self::ExpectedApplicationMessage => "Expected an encrypted application message",
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
+            Self::InvalidOnionAddress => "Invalid v3 onion address. Check the full hostname with the relay operator",
+            Self::TorIo(_) => "Could not reach the relay through Tor. Check the local SOCKS5 proxy",
+            Self::InvalidTorReply => "Unexpected response from the local Tor proxy",
+            Self::TorRejected => "Tor could not open the tasty onion service. Check the address and relay",
             Self::RelayIo(_) => "A relay connection operation failed",
             Self::RelayAuthenticationFailed => "The relay rejected the mailbox login",
             Self::MailboxInUse => "This mailbox is already connected. Close the other session and try again",
@@ -159,7 +171,7 @@ impl StdError for Error {
         match self {
             Self::Database(source) | Self::ProfileOpen(source) | Self::ProfileUnlock(source) => Some(source),
             Self::InvalidMessageText(source) => Some(source),
-            Self::Io(source) | Self::RelayIo(source) => Some(source),
+            Self::Io(source) | Self::TorIo(source) | Self::RelayIo(source) => Some(source),
             Self::OpenMls { source, .. } => Some(source.as_ref()),
             _ => None,
         }

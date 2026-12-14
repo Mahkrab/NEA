@@ -48,3 +48,13 @@ I tried automating updates with shell scripts. With one Pi to look after, I foun
 I compared the build from the checkout with the executable already running on the Pi. They were identical, so I left the relay running.
 
 If I distribute Vayu later, I'd consider adding `vayu update` and `vayud update`. I'd want both to check a release signature before installing anything. I'd also keep update checks optional so opening a chat doesn't contact a download server.
+
+## Phase 2: sending messages through Tor
+
+My first test stopped at the relay's login challenge. This time I wanted Watson to see a message from Bell and be able to reply.
+
+I added `--tor` to the client. The [new connection code](/Vayu/src/relay/onion.rs) checks the address and asks Tor to connect. Once I have that socket, I can use the [same mailbox login](/Vayu/src/relay/login.rs) as I do locally. I didn't need to change the relay on the Pi.
+
+I ran [two copies of the Rust client](/Vayu/tests/terminal/onion.rs) with temporary profiles. Watson received “Tea is ready.” and Bell received “On my way.” Both senders got a signed receipt. The clients shared one machine and one Tor service, so I still need to try this on separate networks.
+
+At the moment I have to paste the address every time I use `--tor`. Next I'll save it with the profile.

@@ -101,7 +101,6 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
     })?;
 
     let mut session = Session { profile, peer: None, prompt: Prompt::Command, link };
-    println!("Connected to local relay. Type /help for commands.");
     if let Err(error) = session.resume() {
         if session.link.failed() {
             println!("Retry interrupted. Unconfirmed messages remain in the profile.");

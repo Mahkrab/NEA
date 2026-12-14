@@ -105,7 +105,9 @@ I use a Raspberry Pi for the permanent relay. I can keep Vayu listening on `127.
 
 I run [Tor](/tools/relay/vayu-onion.service) and [Vayu](/tools/relay/vayu-relay.service) separately. Tor keeps the private key for the onion address on the Pi. I can restart Tor without losing Vayu's queue. Restarting Vayu itself still clears it.
 
-The Rust client currently connects to a local relay. For remote use I'll have it pass the checked onion address to the separately installed Tor service on the client's machine. If that fails, the client must stop the connection.
+For a remote chat I use `vayu --tor`. I get the full onion address from the relay operator through a channel I trust. For my Pi I use SSH. I paste it at a hidden prompt so it stays out of my shell history. The [v3 address checksum](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html) helps catch typing mistakes. Someone else's relay could have a perfectly valid address too, which is why I check where it came from.
+
+I trust the Tor service on my machine to reach that address. Vayu opens a socket to `127.0.0.1:9050` and gives Tor the hostname and port 7000 in a [SOCKS5 request](https://spec.torproject.org/socks-extensions.html). This keeps the name out of the local DNS resolver. If Tor refuses the request, Vayu stops. Only after Tor connects does Vayu answer the relay's mailbox challenge.
 
 ### Responsibilities
 
@@ -141,7 +143,7 @@ vayu --profile ~/vayu-bell
 vayu --profile ~/vayu-watson
 ```
 
-All three use port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
+All three use port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. For the Pi I leave the local relay out and start each client with `--tor` instead of `--port`. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
 
 Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu2:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
 
