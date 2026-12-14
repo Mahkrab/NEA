@@ -30,12 +30,13 @@ Once Bell and Watson have started a chat, I want Bell to be able to send a messa
 
 ### Milestone 4: Anonymous remote messaging
 
-Check the remote workflow end to end with a recipient who reconnects later. Verify that the relay cannot see the clients’ originating IP addresses and that clients stop rather than connecting directly if the anonymity transport is unavailable.
+I want Bell and Watson to carry on the same chat from different networks without the relay seeing either of their IP addresses. I'll use a separately installed Tor service on each client. If Tor is unavailable, Vayu must stop remote messaging. The relay can still see mailbox addresses, message sizes and timing.
 
-- Phase 1: Configure an onion service for the relay.
-- Phase 2: Connect clients through Tor without direct fallback.
-- Phase 3: Check what the relay can observe.
-- Phase 4: Test delayed delivery across separate networks.
+- Phase 1: Set up a [Tor onion service](https://community.torproject.org/onion-services/setup/) for the existing relay. Check that I can reach it through Tor while the relay itself only listens on loopback.
+- Phase 2: Check the relay's onion address through a trusted channel. Pass it to [Tor's local SOCKS proxy](https://spec.torproject.org/socks-extensions.html) without a local DNS lookup. Log in to both mailboxes and exchange an encrypted message each way.
+- Phase 3: Save the checked address once per profile so I can reopen the chat with just `vayu`. Keep local testing separate. A missing or invalid remote address must stop the connection.
+- Phase 4: Check [O12](/docs/project/analysis/README.md#objectives-and-success-criteria) by stopping Tor before login and during a chat. Try sending, reopening and retrying. Check that Vayu reports the failure and makes no direct connection or local DNS request.
+- Phase 5: Check [O11](/docs/project/analysis/README.md#objectives-and-success-criteria) with Bell and Watson on separate networks. Have Bell send a message and close Vayu, then let Watson collect it later. Check that Bell gets the receipt when he returns. Inspect the relay's connections, message fields and logs for either client's originating IP address.
 
 ### Milestone 5: Distributed relay network (optional)
 

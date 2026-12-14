@@ -1,0 +1,16 @@
+[Unit]
+Description=Tor onion service for the Vayu relay
+Wants=vayu-relay.service
+After=vayu-relay.service
+
+[Service]
+Environment=LD_LIBRARY_PATH=%h/.local/opt/vayu-relay/lib
+ExecStart=%h/.local/opt/vayu-relay/tor -f %h/.local/opt/vayu-relay/torrc
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=default.target

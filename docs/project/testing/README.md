@@ -76,3 +76,77 @@ I ran the [two test builds](/docs/project/testing/README.md#repeating-the-tests)
 ```zsh
 cargo test --locked --manifest-path Vayu/Cargo.toml --test cli interrupted_exchange
 ```
+
+## Milestone 4: connecting through Tor
+
+I used a [stand-in for Tor](/Vayu/tests/onion.rs) to inspect the request. It received the full onion hostname and port 7000. I tried a refused connection, an unsupported login method and a truncated reply. In each case Vayu stopped before sending a mailbox proof. I also sent a valid reply and the relay challenge together to check that Vayu read exactly the right number of bytes.
+
+For the [live test](/Vayu/tests/terminal/onion.rs) I checked the Pi's hostname against my backup over SSH. I passed the address straight to the test without storing it in the repository. With Tor listening on `127.0.0.1:9050`, I can repeat the exchange from the project root.
+
+```zsh
+ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
+  cargo test --locked --manifest-path Vayu/Cargo.toml --test cli live_onion_exchange -- --ignored
+```
+
+Both clients logged in, verified each other's invitations and exchanged messages. Each sender saw `Message #1: recipient confirmed receipt.` I run this test separately because it uses a real relay. Both clients used the same network, so I checked [O11](/docs/project/analysis/README.md#objectives-and-success-criteria) on separate networks later.
+
+### Reopening a remote profile
+
+I gave each client a temporary default data directory on Linux. This let me start both with just `vayu` without touching my own profile. On the first run Watson timed out waiting for Bell's first message, before I reached the restart. I added a check for the relay's reply to each send so I could see which step failed. The next two runs passed, including the exchange after reopening. I couldn't establish what caused the first timeout.
+
+In the [profile tests](/Vayu/tests/unit/route.rs) I upgraded an older chat and compared the pending ciphertext before and after. The bytes matched. I also tried an empty address, an invalid hostname and a missing database column. All three stopped the profile opening. A [rejected mailbox login](/Vayu/tests/onion.rs) left the relay choice unset.
+
+### O12: stopping Tor
+
+I wanted to know where Vayu tried to connect when Tor stopped. For the [outage test](/Vayu/tests/terminal/outage.rs) I used `strace` on Linux to record the sockets each client opened and where it tried to connect. I left my usual Tor service running on port 9050 so I'd also spot a switch back to the default port.
+
+I ran this from the project root with `tor` and `strace` on my path.
+
+```zsh
+ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
+  cargo test --locked --manifest-path Vayu/Cargo.toml --test cli live_tor_outage -- --ignored
+```
+
+My first run stopped when I tried to reopen the profiles. I'd built Vayu without SQLCipher during the test, replacing the executable it was using. On the next run Watson waited 90 seconds for Tor to reopen the connection and timed out. I couldn't tell why, so I kept the same time limit and repeated the test.
+
+The repeat passed. I checked six client launches, covering the first login with Tor stopped, both sides of the interrupted chat, Bell reopening while offline and both clients reconnecting. Each opened one TCP socket and tried only the chosen port on `127.0.0.1`. I saw no direct relay connection or local DNS request from Vayu. This check covers the client processes on this machine. Tor makes its own connections separately.
+
+Bell's message stayed unconfirmed until I restarted Tor and reopened the profiles. Watson received “Waiting for Tor” and Bell got a signed receipt for message #1. I tried `/retry` again and saw `No messages awaiting confirmation.`
+
+### O11: what the relay sees
+
+I ran the [delayed exchange](/Vayu/tests/terminal/onion.rs) twice against the Pi. Both times Bell saw `Relay queued the message in memory.` I closed Bell's client before Watson collected “See you tomorrow.” Watson was offline again by the time Bell got the signed receipt for message #1.
+
+On the second run I used a [Python script](/Vayu/tests/relay_observation.py) to sample established connections to port 7000 on the Pi for 35 seconds. I saw four different source ports, with at most two connections open at once. All four used `127.0.0.1`, the address Tor uses to reach Vayu on the Pi. The relay service wrote no journal entries during that time.
+
+I checked the [frame layout](/Vayu/src/relay/frame.rs) too. The client answers the login challenge with a mailbox public key and signature. A message carries the destination mailbox and encrypted MLS data. A [receipt](/Vayu/src/relay/receipt.rs) carries a message identifier and signature. None of these fields asks for the client's IP address. The relay can still link activity to a mailbox and see message sizes and timing.
+
+#### Repeating the check
+
+I start the observation in one terminal. The number is how many seconds to watch. I allow longer for a manual run.
+
+```zsh
+ssh pi 'python3 - 35' < Vayu/tests/relay_observation.py
+```
+
+Once the Pi is watching, I run this in another terminal for the automated check on one machine.
+
+```zsh
+ssh pi 'cat ~/.local/share/vayu-relay/onion/hostname' |
+  cargo test --locked --manifest-path Vayu/Cargo.toml --test cli live_delayed_exchange -- --ignored
+```
+
+#### Checking O11 on separate networks
+
+I connected my laptop to my phone's hotspot and left the Mac on my home network. I built Vayu from the same source and lockfile on both machines. I used SSH to control Watson's terminal on the Mac. Each client connected to the Pi through its own Tor service.
+
+1. I verified the fingerprints, started a chat and closed Watson's client.
+2. Bell sent “See you tomorrow.” I waited for the queue reply and closed Bell's client too.
+3. I reopened Watson's profile on the Mac. It displayed the message while Bell was offline. I closed Watson again.
+4. I reopened Bell's profile on the laptop. Vayu confirmed receipt of message #1 and `/retry` found nothing outstanding.
+
+I kept the Pi's observation running from before the first login until both clients had closed. My first complete run included two extra connections from a separate login challenge check. I repeated the exchange with fresh profiles and no other checks running.
+
+This time I counted four source ports, one for each login, with at most two connections open together. Every peer address was `127.0.0.1`. The relay service wrote no journal entries during the exchange.
+
+This meets O11 for the workflow I tested. The Vayu relay could see the local Tor connection and the mailbox details described above. I didn't test whether an observer elsewhere could link the two clients by comparing traffic timings.

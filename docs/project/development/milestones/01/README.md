@@ -38,7 +38,7 @@ The inviter creates a two-member group and sends a serialised Welcome. The recip
 
 ### Exchanging messages
 
-Once both clients have joined, `encrypt` asks OpenMLS to create an application message and serialises it. `receive` checks that the incoming message is a private application message, then passes it to OpenMLS for authentication and decryption before converting the result to text. [main.rs](/Vayu/src/main.rs) sends one messagve in each direction and checks the recovered text before displaying it.
+Once both clients have joined, `encrypt` asks OpenMLS to create an application message and serialises it. `receive` checks that the incoming message is a private application message, then passes it to OpenMLS for authentication and decryption before converting the result to text. [main.rs](https://github.com/Mahkrab/NEA/blob/milestone-01-phase-01/Vayu/src/main.rs) sends one messagve in each direction and checks the recovered text before displaying it.
 
 ```rust
 let message = group.create_message(&self.provider, &self.signer, text.as_bytes())?;

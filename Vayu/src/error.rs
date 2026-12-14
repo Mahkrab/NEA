@@ -59,6 +59,18 @@ pub enum Error {
     ExpectedApplicationMessage,
     /// Authenticated plaintext is not UTF-8. Only the decoding location is retained.
     InvalidMessageText(Utf8Error),
+    /// The hostname is not a valid v3 onion address.
+    InvalidOnionAddress,
+    /// The requested relay differs from the one chosen for this profile.
+    RelayChanged,
+    /// No connection could be made to the local SOCKS listener.
+    TorUnavailable(io::Error),
+    /// The proxy connection failed during negotiation.
+    TorIo(io::Error),
+    /// The proxy did not speak the expected SOCKS5 protocol.
+    InvalidTorReply,
+    /// The proxy refused the request to open an onion connection.
+    TorRejected,
     /// A relay socket or worker operation failed.
     RelayIo(io::Error),
     /// The relay rejected the mailbox proof.
@@ -130,6 +142,14 @@ impl fmt::Display for Error {
             Self::WelcomeConversationMismatch => "The Welcome does not match the expected conversation",
             Self::ExpectedApplicationMessage => "Expected an encrypted application message",
             Self::InvalidMessageText(_) => "The message text is not valid UTF-8, must be gobbledeegook",
+            Self::InvalidOnionAddress => "Invalid v3 onion address. Check the full hostname with the relay operator",
+            Self::RelayChanged => "This profile uses a different relay. Use a separate profile for another relay",
+            Self::TorUnavailable(_) => {
+                "Cannot reach the local Tor proxy. Start Tor or check --socks-port (default 9050)"
+            }
+            Self::TorIo(_) => "Tor timed out or the connection to the proxy was interrupted. Try again",
+            Self::InvalidTorReply => "Unexpected response from the local Tor proxy",
+            Self::TorRejected => "Tor could not open the tasty onion service. Check the address and relay",
             Self::RelayIo(_) => "A relay connection operation failed",
             Self::RelayAuthenticationFailed => "The relay rejected the mailbox login",
             Self::MailboxInUse => "This mailbox is already connected. Close the other session and try again",
@@ -159,7 +179,9 @@ impl StdError for Error {
         match self {
             Self::Database(source) | Self::ProfileOpen(source) | Self::ProfileUnlock(source) => Some(source),
             Self::InvalidMessageText(source) => Some(source),
-            Self::Io(source) | Self::RelayIo(source) => Some(source),
+            Self::Io(source) | Self::TorUnavailable(source) | Self::TorIo(source) | Self::RelayIo(source) => {
+                Some(source)
+            }
             Self::OpenMls { source, .. } => Some(source.as_ref()),
             _ => None,
         }

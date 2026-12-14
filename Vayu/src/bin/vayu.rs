@@ -1,5 +1,7 @@
-//! Starts an interactive Vayu client or a standalone loopback relay.
+//! Starts the interactive Vayu client.
 
+// Keep the terminal interface private to the client executable.
+#[path = "../cli/mod.rs"]
 mod cli;
 
 use std::process::ExitCode;

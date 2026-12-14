@@ -4,6 +4,8 @@
 mod delivery_tests;
 #[path = "mailbox.rs"]
 mod mailbox_tests;
+#[path = "route.rs"]
+mod route_tests;
 
 use std::error::Error as _;
 

@@ -89,15 +89,29 @@ This check assumes I started the intended local relay. It proves control of a ma
 
 Each client uses a default profile directory unless I choose another with `--profile`. Keys, contacts and conversation state go in **SQLite encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/design/)**, unlocked through a hidden passphrase prompt. SQLite gives me a structured store, and SQLCipher protects its data at rest. This lets the client reopen its identity and conversation without requiring the user to manage individual key files. The client requires SQLCipher and asks for the passphrase through the terminal.
 
-The protected profile uses OpenMLS's SQLite provider with SQLCipher. I may use `config.toml` for non-secret settings. The current client uses defaults or command-line options. The relay keeps its queue in memory. Restarting it clears the queue and any signed receipts it has kept for senders.
+The protected profile uses OpenMLS's SQLite provider with SQLCipher. I keep the relay choice in the same encrypted database. Each profile remembers its own choice. Bell and Watson still need to use the same relay to reach each other. The relay keeps its queue in memory. Restarting it clears the queue and any signed receipts it has kept for senders.
 
-The encrypted database holds the mailbox key pair. Opening a version 1 or 2 profile upgrades it to version 3 in one transaction. This adds space for [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
+The encrypted database holds the mailbox key pair. Vayu upgrades older profiles (versions 1–3) to version 4 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). Older profiles didn't record which relay they used, so I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
 ## Application components
 
-I run one relay process and two client processes on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback. Remote connections are still proposed.
+For local tests I run both clients and the relay on the same machine. Each client opens its own protected profile and connects to the relay over IPv4 loopback.
+
+### Reaching the relay from another network
+
+I use a Raspberry Pi for the permanent relay. I can keep Vayu listening on `127.0.0.1:7000` because [Tor on the Pi](https://community.torproject.org/onion-services/setup/) forwards connections from the onion service to that local socket. I don't need to open port 7000 on the router.
+
+I run [Tor](/tools/relay/vayu-onion.service) and [Vayu](/tools/relay/vayu-relay.service) separately. Tor keeps the private key for the onion address on the Pi. I can restart Tor without losing Vayu's queue. Restarting Vayu itself still clears it.
+
+I set up a remote profile with `vayu --tor`. I get the full onion address from the relay operator through a channel I trust. For my Pi I use SSH. I paste it at a hidden prompt so it stays out of my shell history. The [v3 address checksum](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html) helps catch typing mistakes. Someone else's relay could have a perfectly valid address too, which is why I check where it came from.
+
+I trust the Tor service on my machine to reach that address. By default Vayu opens a socket to `127.0.0.1:9050` and gives Tor the hostname and port 7000 in a [SOCKS5 request](https://spec.torproject.org/socks-extensions.html). This keeps the name out of the local DNS resolver. If Tor refuses the request, Vayu stops. Only after Tor connects does Vayu answer the relay's mailbox challenge.
+
+If I run Tor on a different port I can use `--socks-port` for that session. Vayu still connects to `127.0.0.1`. I keep this separate from `--port`, which connects straight to a local test relay.
+
+After the first successful login I save the checked address. Next time I run `vayu`, unlock my profile and let Vayu check the saved address again before connecting. If I've chosen a different directory I still pass `--profile`. A missing or damaged address stops the connection. I use a separate profile for local tests so a pending message can't accidentally be retried through a test relay.
 
 ### Responsibilities
 
@@ -106,32 +120,34 @@ I run one relay process and two client processes on the same machine. Each clien
 | Command-line client | Create or open a profile, add and verify a contact, connect, send text and display received messages or errors. |
 | Profile store | Protect each client's identity keys, contact records and MLS conversation state. |
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
-| Local relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
+| Relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
 
 Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
 
 ### Example command-line session
 
-From the repository root I can build and install the current executable with:
+I use `vayu` for the client and `vayud` for the relay. The relay has no profile to unlock and can run under systemd without a terminal. Both use the same Rust library for the messages they exchange.
+
+I can install both from the repository root.
 
 ```zsh
 cargo install --path Vayu --locked
 ```
 
-I start the relay and both clients in separate terminals. A single client can use `vayu` with its default profile. On the same machine I pass two different directories so Bell and Watson have separate identities.
+For a local test I start the relay and both clients in separate terminals. I give Bell and Watson their own test directories and specify the port each time.
 
 ```zsh
 # Relay terminal
-vayu relay
+vayud
 
 # Bell's terminal
-vayu --profile ~/vayu-bell
+vayu --profile ~/vayu-bell-local --port 7000
 
 # Watson's terminal
-vayu --profile ~/vayu-watson
+vayu --profile ~/vayu-watson-local --port 7000
 ```
 
-All three use port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
+The local relay listens on port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
 
 Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu2:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
 

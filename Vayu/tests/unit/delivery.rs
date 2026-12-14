@@ -4,7 +4,7 @@ use crate::invitation::Invitation;
 use super::*;
 
 /// ### Passphrase for the temporary delivery fixtures
-const PASSPHRASE: &str = "delivery test";
+pub(super) const PASSPHRASE: &str = "delivery test";
 
 /// ### Create a verified pair with an active conversation
 ///
@@ -15,7 +15,7 @@ const PASSPHRASE: &str = "delivery test";
 /// #### Errors
 ///
 /// * Profile, verification or MLS errors prevent the exchange
-fn pair(root: &Path) -> Result<(Profile, Profile)> {
+pub(super) fn pair(root: &Path) -> Result<(Profile, Profile)> {
     let mut bell = Profile::create(&root.join("bell"), PASSPHRASE)?;
     let mut watson = Profile::create(&root.join("watson"), PASSPHRASE)?;
     let invitation = Invitation::parse(&Invitation::share(&mut watson)?)?;
@@ -34,7 +34,8 @@ fn version_two_chat_retries_until_reset() -> Result<()> {
     let address = watson.mailbox_address();
     let original = bell.mailbox_address();
     bell.connection.execute_batch(
-        "DROP TRIGGER retire_deliveries;
+        "ALTER TABLE profile DROP COLUMN relay;
+         DROP TRIGGER retire_deliveries;
          DROP TABLE outbox;
          DROP TABLE received;
          PRAGMA user_version = 2;",

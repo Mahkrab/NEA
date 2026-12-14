@@ -11,7 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{Error, Result};
 
 /// ### Supported profile database schema version
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// ### JSON codec for OpenMLS database values
 #[derive(Default)]
@@ -206,15 +206,12 @@ pub(super) fn needs_mailbox_upgrade(connection: &Connection) -> Result<bool> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         1 => Ok(true),
-        2 | SCHEMA_VERSION => Ok(false),
+        2 | 3 | SCHEMA_VERSION => Ok(false),
         _ => Err(Error::UnsupportedProfile),
     }
 }
 
-/// ### Add delivery tracking to an unlocked version two profile
-///
-/// Both tables belong to the single conversation. Clearing or replacing its
-/// group must also retire old retries, even when the contact name is reused.
+/// ### Add delivery tracking and the relay choice in schema order
 ///
 /// #### Arguments
 ///
@@ -222,12 +219,35 @@ pub(super) fn needs_mailbox_upgrade(connection: &Connection) -> Result<bool> {
 ///
 /// #### Errors
 ///
-/// * [`Error::Database`] if the migration cannot be committed by the caller
-pub(super) fn upgrade_delivery(connection: &Connection) -> Result<()> {
+/// * [`Error::UnsupportedProfile`] for an unexpected starting version
+/// * [`Error::Database`] if a migration fails
+pub(super) fn upgrade(connection: &Connection) -> Result<()> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version == SCHEMA_VERSION {
-        return Ok(());
+    match version {
+        2 => add_delivery(connection)?,
+        3 => {}
+        SCHEMA_VERSION => return Ok(()),
+        _ => return Err(Error::UnsupportedProfile),
     }
+    // Earlier clients could use either route without recording which one.
+    connection.execute_batch("ALTER TABLE profile ADD COLUMN relay TEXT NOT NULL DEFAULT 'unset';")?;
+    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+/// ### Add the version three outbox and receipt history
+///
+/// Both tables belong to the single conversation. Clearing or replacing its
+/// group must also retire old retries, even when the contact name is reused.
+///
+/// #### Arguments
+///
+/// * `connection` - Profile transaction already containing a mailbox
+///
+/// #### Errors
+///
+/// * [`Error::Database`] if any delivery table, index or trigger cannot be created
+fn add_delivery(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "CREATE TABLE outbox (
             number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -247,6 +267,5 @@ pub(super) fn upgrade_delivery(connection: &Connection) -> Result<()> {
             DELETE FROM received;
         END;",
     )?;
-    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

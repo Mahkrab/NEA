@@ -1,4 +1,4 @@
-//! Loopback transport for forwarding MLS bytes and tracking signed receipts.
+//! Local and Tor transport for forwarding MLS bytes and tracking signed receipts.
 //!
 //! The relay resolves each mailbox at submission time. The address and frame
 //! kind are transport metadata. The receiving profile still checks the MLS
@@ -11,29 +11,35 @@ mod tests;
 mod confirmations;
 mod frame;
 mod login;
+mod onion;
 mod queue;
 mod receipt;
 mod server;
 
 use std::{
+    io::{self, Read},
     net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpStream},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
     Error, Result,
-    profile::{Profile, MailboxAddress},
+    profile::{Profile, RelayRoute, MailboxAddress},
 };
 use frame::Kind;
 
 pub(crate) use receipt::MessageId;
 pub use receipt::Receipt;
+pub use onion::OnionAddress;
 pub use confirmations::Confirmation;
 pub use queue::MAILBOX_LIMIT;
 pub use frame::MAX_PAYLOAD_BYTES;
 pub use server::LocalRelay;
 
-/// ### Maximum time for a client connection or socket operation
+/// ### Default relay port, also exposed by the onion service
+pub const DEFAULT_PORT: u16 = 7000;
+
+/// ### Timeout for local connections, mailbox login and relay socket operations
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ### Purpose of a forwarded payload
@@ -83,17 +89,60 @@ impl RelayConnection {
     ///
     /// #### Errors
     ///
+    /// * [`Error::RelayChanged`] if the profile is already bound to Tor
+    /// * [`Error::InvalidOnionAddress`] if the saved address is damaged
     /// * [`Error::RelayIo`] if the connection or login exchange fails
-    /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if the signing key cannot be loaded
+    /// * [`Error::Database`] or [`Error::MailboxKeyUnavailable`] if the route or signing key cannot be accessed
     /// * [`Error::RelayAuthenticationFailed`] if the relay rejects the proof
     /// * [`Error::MailboxInUse`] if this mailbox is already connected
     /// * [`Error::InvalidRelayFrame`] or [`Error::RelayFrameTooLarge`] for an invalid reply
     pub fn connect(port: u16, profile: &Profile) -> Result<Self> {
+        profile.check_route(&RelayRoute::Local)?;
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let stream = TcpStream::connect_timeout(&address.into(), IO_TIMEOUT).map_err(Error::RelayIo)?;
+        Self::register(stream, profile, &RelayRoute::Local)
+    }
+
+    /// ### Log in through a separately installed Tor service
+    ///
+    /// The client trusts the local proxy to authenticate the service. A failed
+    /// SOCKS request ends the attempt before any mailbox proof is sent.
+    ///
+    /// #### Arguments
+    ///
+    /// * `address` - Onion hostname obtained through a trusted channel
+    /// * `socks_port` - Tor's SOCKS5 port on IPv4 loopback, normally 9050
+    /// * `profile` - Unlocked owner of the mailbox
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::RelayChanged`] if this profile already uses a different relay
+    /// * [`Error::TorUnavailable`] if the local SOCKS listener cannot be reached
+    /// * [`Error::TorIo`] if proxy negotiation is interrupted or times out
+    /// * [`Error::InvalidTorReply`] or [`Error::TorRejected`] if the proxy cannot open the tunnel
+    /// * The same mailbox and relay errors as [`Self::connect`] once connected
+    pub fn connect_onion(address: &OnionAddress, socks_port: u16, profile: &Profile) -> Result<Self> {
+        let route = RelayRoute::Tor(address.clone());
+        profile.check_route(&route)?;
+        Self::register(address.open(socks_port)?, profile, &route)
+    }
+
+    /// ### Use the same mailbox proof and frame timeouts on both routes
+    ///
+    /// #### Arguments
+    ///
+    /// * `stream` - Connected socket ready for Vayu frames
+    /// * `profile` - Owner of the mailbox signing key
+    /// * `route` - Relay to remember only after the login succeeds
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::RelayIo`] for socket errors, or the login errors listed on [`Self::connect`]
+    fn register(stream: TcpStream, profile: &Profile, route: &RelayRoute) -> Result<Self> {
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
         let session = login::register(&stream, profile)?;
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(Error::RelayIo)?;
+        profile.remember_route(route)?;
         Ok(Self { stream, session })
     }
 
@@ -239,4 +288,31 @@ fn next_event(stream: &TcpStream, mailbox: MailboxAddress) -> Result<RelayEvent>
         let _ = stream.shutdown(Shutdown::Both);
     }
     result
+}
+
+/// ### Bound the whole handshake even if a peer sends one byte at a time
+struct DeadlineReader<'a> {
+    socket: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    /// ### Apply only the time left before the deadline
+    ///
+    /// #### Arguments
+    ///
+    /// * `bytes` - Buffer for the next part of the frame
+    ///
+    /// #### Errors
+    ///
+    /// * [`io::ErrorKind::TimedOut`] if the deadline has passed
+    /// * [`io::Error`] if configuring or reading the socket fails
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(remaining))?;
+        self.socket.read(bytes)
+    }
 }
