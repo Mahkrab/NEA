@@ -38,7 +38,7 @@ tools/relay/install.sh Vayu/target/release/vayud "$(command -v tor)"
 
 The installer copies the executables into `~/.local/opt/vayu-relay` and enables user services at boot. If libevent is missing, I supply the full path to `libevent-2.1.so.7` as the third argument. I used Tor 0.4.9.18 and libevent 2.1.12 from signed [Tor Project](https://support.torproject.org/little-t-tor/getting-started/installing/) and Ubuntu package indexes. I need to update these copies myself.
 
-On my Pi, I keep the Rust toolchain, Cargo cache, SQLite development files and build output under `~/.cache/vayu-build`. The update script can also use a normal Cargo installation with the SQLite development package installed.
+On my Pi, I keep the Rust toolchain, Cargo cache and build output under `~/.cache/vayu-build`. The update script can also use a normal Cargo installation. I need a C compiler because one of the dependencies builds its own copy of SQLite.
 
 To replace Tor as well, I arrange downtime and stop both services with `systemctl --user stop vayu-onion vayu-relay` on the Pi before running the installer again.
 

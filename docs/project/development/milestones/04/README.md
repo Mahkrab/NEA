@@ -38,3 +38,9 @@ At first I left the client in `src/main.rs` and put the relay in `src/bin/vayud.
 Only `vayu` loads the [terminal interface](/Vayu/src/cli/mod.rs). Both programs still use the same [relay code](/Vayu/src/relay.rs), so I didn't have to change how they send or queue messages.
 
 I ran the [terminal tests](/Vayu/tests/cli.rs) with the two executables. Bell and Watson could still exchange messages and reopen their chat. I also tried giving `vayud` a profile directory. It rejected the option without printing the directory name.
+
+### Updating the Pi
+
+I wanted to update the relay from my development machine without taking it offline for the whole build. My [update script](/tools/relay/update.sh) sends the committed source over SSH and builds `vayud` on the Pi while the old relay is still running. I still have to choose a good time to restart it, as someone who is offline could have messages waiting.
+
+I checked which process was listening on `127.0.0.1:7000` after the update. It had changed from `vayu` to `vayud`. Tor kept running and I received two different login challenges through the same onion address.

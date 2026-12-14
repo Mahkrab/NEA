@@ -15,10 +15,6 @@ if [ -x "$cache/cargo/bin/cargo" ]; then
     export CARGO_HOME="$cache/cargo" RUSTUP_HOME="$cache/rustup"
     export PATH="$CARGO_HOME/bin:$PATH"
 fi
-sqlite="$cache/sqlite/usr/lib/aarch64-linux-gnu"
-if [ -e "$sqlite/libsqlite3.so" ]; then
-    export SQLITE3_LIB_DIR="$sqlite"
-fi
 export CARGO_TARGET_DIR="$cache/target"
 cargo build --locked --release --no-default-features --bin vayud --manifest-path Vayu/Cargo.toml
 binary="$CARGO_TARGET_DIR/release/vayud"
