@@ -41,6 +41,10 @@ I ran the [terminal tests](/Vayu/tests/cli.rs) with the two executables. Bell an
 
 ### Updating the Pi
 
-I wanted to update the relay from my development machine without taking it offline for the whole build. My [update script](/tools/relay/update.sh) sends the committed source over SSH and builds `vayud` on the Pi while the old relay is still running. I still have to choose a good time to restart it, as someone who is offline could have messages waiting.
+When I switched the Pi from `vayu relay` to `vayud`, Tor kept running. I received two different login challenges through the same onion address.
 
-I checked which process was listening on `127.0.0.1:7000` after the update. It had changed from `vayu` to `vayud`. Tor kept running and I received two different login challenges through the same onion address.
+I tried automating updates with shell scripts. With one Pi to look after, I found it simpler to [build from a Git checkout on the Pi](/tools/relay/README.md#building-on-the-pi). I can leave the relay running while I build and choose when to restart it. That matters because a restart clears any messages and receipts still waiting in memory.
+
+I compared the build from the checkout with the executable already running on the Pi. They were identical, so I left the relay running.
+
+If I distribute Vayu later, I'd consider adding `vayu update` and `vayud update`. I'd want both to check a release signature before installing anything. I'd also keep update checks optional so opening a chat doesn't contact a download server.
