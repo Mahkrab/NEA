@@ -111,20 +111,21 @@ fn reopen(path: &Path, name: &str) -> Terminal {
     client
 }
 
-/// ### Exchange messages and receipts over Tor before and after reopening both profiles
+/// ### Set up a verified chat with two disposable profiles
 ///
 /// Read the hostname from stdin so it never appairs in the test command.
 /// The relay may retain signed receipts for these temporary mailboxes.
-#[test]
-#[ignore = "requires a trusted onion hostname on stdin and Tor on 127.0.0.1:9050"]
-fn live_onion_exchange() {
+///
+/// #### Arguments
+///
+/// * `root` - Temporary directory kept alive across client restarts
+fn start_chat(root: &Path) -> (Terminal, Terminal) {
     let mut address = String::new();
     io::stdin().read_line(&mut address).unwrap();
     let address = address.trim_end();
     assert!(address.parse::<vayu::relay::OnionAddress>().is_ok(), "Expected a v3 address on stdin");
-    let directory = tempfile::tempdir().unwrap();
-    let mut bell = create(&directory.path().join("bell"), address);
-    let mut watson = create(&directory.path().join("watson"), address);
+    let mut bell = create(&root.join("bell"), address);
+    let mut watson = create(&root.join("watson"), address);
 
     let (bell_invite, bell_fingerprint) = bell.share();
     let (watson_invite, watson_fingerprint) = watson.share();
@@ -134,6 +135,15 @@ fn live_onion_exchange() {
     bell.until("Relay accepted the conversation invitation.");
     watson.until("Conversation with Bell ready.");
 
+    (bell, watson)
+}
+
+/// ### Exchange messages and receipts over Tor before and after reopening both profiles
+#[test]
+#[ignore = "requires a trusted onion hostname on stdin and Tor on 127.0.0.1:9050"]
+fn live_onion_exchange() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut bell, mut watson) = start_chat(directory.path());
     bell.line("Tea is ready.");
     bell.until("Relay accepted for forwarding. Message #1 awaiting receipt.");
     watson.until("Bell: Tea is ready.");
@@ -159,4 +169,38 @@ fn live_onion_exchange() {
         client.line("/quit");
         client.exit(true);
     }
+}
+
+/// ### Collect a queued message and its signed receipt in separate sessions
+///
+/// Both clients use this machine's Tor service. Checking the originating IPs
+/// on separate networks also requires a second machine and relay observations.
+#[test]
+#[ignore = "requires a trusted onion hostname on stdin and Tor on 127.0.0.1:9050"]
+fn live_delayed_exchange() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut bell, mut watson) = start_chat(directory.path());
+    watson.line("/quit");
+    watson.exit(true);
+
+    // Allow Tor to propagate the close. Only the queue reply proves Watson is offline.
+    std::thread::sleep(Duration::from_secs(2));
+    bell.line("See you tomorrow.");
+    bell.until("Relay queued the message in memory. Message #1 awaiting receipt.");
+    bell.line("/quit");
+    bell.exit(true);
+
+    let mut watson = reopen(&directory.path().join("watson"), "Bell");
+    watson.until("Bell: See you tomorrow.");
+    // The next prompt follows the attempt to send the receipt.
+    assert!(!watson.until("> ").contains("Could not send the receipt"));
+    watson.line("/quit");
+    watson.exit(true);
+
+    let mut bell = reopen(&directory.path().join("bell"), "Watson");
+    bell.until("Message #1: recipient confirmed receipt.");
+    bell.line("/retry");
+    bell.until("No messages awaiting confirmation.");
+    bell.line("/quit");
+    bell.exit(true);
 }

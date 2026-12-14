@@ -55,7 +55,7 @@ My first test stopped at the relay's login challenge. This time I wanted Watson 
 
 I added `--tor` to the client. The [new connection code](/Vayu/src/relay/onion.rs) checks the address and asks Tor to connect. Once I have that socket, I can use the [same mailbox login](/Vayu/src/relay/login.rs) as I do locally. I didn't need to change the relay on the Pi.
 
-I ran [two copies of the Rust client](/Vayu/tests/terminal/onion.rs) with temporary profiles. Watson received “Tea is ready.” and Bell received “On my way.” Both senders got a signed receipt. The clients shared one machine and one Tor service, so I still need to try this on separate networks.
+I ran [two copies of the Rust client](/Vayu/tests/terminal/onion.rs) with temporary profiles. Watson received “Tea is ready.” and Bell received “On my way.” Both senders got a signed receipt. The clients shared one machine and one Tor service, so this only checked the exchange on one network.
 
 At the moment I have to paste the address every time I use `--tor`. Next I'll save it with the profile.
 
@@ -76,3 +76,13 @@ I paused Tor just before Bell sent “Waiting for Tor”. Bell saw `Relay accept
 Once Tor was back I reopened both profiles. Vayu retried the message for me, Watson received it and Bell got a signed receipt. When I typed `/retry` there was nothing left to send.
 
 I [checked the connections](/docs/project/testing/README.md#o12-stopping-tor) as well. Each copy of Vayu only tried the port I'd given it. Next I'll put Bell and Watson on separate networks and check what the Pi can see.
+
+## Phase 5: collecting a message later
+
+I wanted to be sure the Pi could hold a message while both clients were closed. I added a [delayed exchange](/Vayu/tests/terminal/onion.rs) which closes Watson's copy of Vayu before Bell sends “See you tomorrow.” I waited for the relay to say it had queued the message, then closed Bell's copy too.
+
+Watson collected the message when he came back. I closed his copy before reopening Bell's, so the Pi had to hold the signed receipt as well. Bell received it and `/retry` found nothing left to send.
+
+I also wrote a [small check for the Pi](/Vayu/tests/relay_observation.py). My first test used one machine for both clients. I then put Bell on my laptop using my phone's hotspot and ran Watson on the Mac at home. Each had its own copy of Tor.
+
+The same exchange worked on [two separate networks](/docs/project/testing/README.md#o11-what-the-relay-sees). The Pi saw four connections to Vayu, all from its own copy of Tor on `127.0.0.1`. I found neither client's IP address in the relay's journal.
