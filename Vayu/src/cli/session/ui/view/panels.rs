@@ -7,6 +7,7 @@ use super::{
 
 const HELP: &[&str] = &[
     "GETTING STARTED",
+    "Ctrl+L lists saved contacts. Choose a name to use a fresh invite or return to the open chat.",
     "Both people share an invite (Ctrl+S), then add each other (Ctrl+N). Check the full fingerprint through a separate trusted channel. One person starts the chat (Ctrl+G) while both are connected.",
     "",
     "MESSAGES",
@@ -25,7 +26,8 @@ impl Screen {
     /// * `area` - Usable terminal area
     pub(super) fn overlay(&mut self, frame: &mut Frame, area: Rect) {
         let (title, height) = match self.panel {
-            Some(Panel::Actions(_)) => ("Actions", 12),
+            Some(Panel::Actions(_)) => ("Actions", 13),
+            Some(Panel::Contacts { .. }) => ("Contacts", 19),
             Some(Panel::Help) => ("Keyboard & help", 22),
             Some(Panel::Share { .. }) => ("Your invitation", 23),
             None => return,
@@ -42,6 +44,7 @@ impl Screen {
         self.button(frame, Rect::new(inner.right() - 9, inner.y, 9, 1), "Esc Close", Action::Close, false);
         let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
         match &self.panel {
+            Some(Panel::Contacts { .. }) => self.contacts(frame, body),
             Some(Panel::Actions(index)) => {
                 let active = *index;
                 let first = (active + 1).saturating_sub(usize::from(body.height));
@@ -66,12 +69,20 @@ impl Screen {
                         .map(|s| (s, MUTED)),
                 );
                 lines.extend(wrap(fingerprint, body.width).into_iter().map(|s| (s, MINT)));
-                let visible = usize::from(body.height - 2);
+                let visible = usize::from(body.height - 3);
                 self.panel_scroll = self.panel_scroll.min(lines.len().saturating_sub(visible));
                 for (i, (text, color)) in lines.into_iter().skip(self.panel_scroll).take(visible).enumerate() {
                     label(frame, row(body, i as u16), text, color);
                 }
-                let y = body.bottom() - 1;
+                let y = body.bottom() - 2;
+                self.button(frame, Rect::new(body.x, y + 1, 14, 1), " Ctrl+N Add", Action::Add, false);
+                self.button(
+                    frame,
+                    Rect::new(body.x + 14, y + 1, body.width - 14, 1),
+                    " Ctrl+T Select",
+                    Action::Manual,
+                    false,
+                );
                 let compact = body.width < 46;
                 let split = if compact { 15 } else { 21 };
                 self.button(

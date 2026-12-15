@@ -1,6 +1,7 @@
 //! Full-screen session. Only this thread draws or reads terminal events.
 //! The profile worker serialises commands with relay events and owns the unlocked profile.
 
+mod clipboard;
 mod editor;
 mod input;
 mod view;
@@ -17,7 +18,7 @@ use ratatui::crossterm::{
     event::{self, EnableMouseCapture, DisableMouseCapture, EnableBracketedPaste, DisableBracketedPaste},
 };
 
-use super::{Event, Result, Question, Update, Submission};
+use super::{display, Event, Result, Question, Update, Submission};
 use editor::Editor;
 use input::{Action, Hit};
 
@@ -55,6 +56,7 @@ pub(super) fn run(
     let worker = thread::Builder::new().name("vayu-session".into()).spawn(move || serve(send))?;
     let mut screen = Screen::new(tor);
     let mut dirty = true;
+    let mut selecting = false;
     loop {
         // Limit a burst of deliveries so the keyboard still gets a turn.
         for _ in 0..64 {
@@ -70,7 +72,35 @@ pub(super) fn run(
             }
         }
         if dirty {
-            terminal.draw(|frame| screen.draw(frame))?;
+            if screen.manual
+                && let Some(Panel::Share { token, fingerprint }) = &screen.panel
+            {
+                use ratatui::crossterm::{
+                    cursor::MoveTo,
+                    style::Print,
+                    terminal::{Clear, ClearType},
+                };
+                // Write one continuous line so native selection does not include panel padding.
+                execute!(
+                    io::stdout(),
+                    DisableMouseCapture,
+                    Clear(ClearType::All),
+                    MoveTo(0, 0),
+                    Print("Drag to select · Shift+drag in tmux · Esc returns\r\n"),
+                    Print(token),
+                    Print("\r\n\r\n"),
+                    Print(fingerprint)
+                )?;
+                selecting = true;
+            } else {
+                if selecting {
+                    execute!(io::stdout(), EnableMouseCapture)?;
+                    // Reset the drawing buffer without querying the terminal cursor.
+                    terminal.resize(terminal.size()?.into())?;
+                    selecting = false;
+                }
+                terminal.draw(|frame| screen.draw(frame))?;
+            }
             dirty = false;
         }
         // Leave typeahead in the terminal until the worker has identified the
@@ -99,6 +129,7 @@ enum Entry {
 /// ### Temporary views over the conversation
 enum Panel {
     Actions(usize),
+    Contacts { rows: Vec<super::output::Contact>, index: usize },
     Help,
     Share { token: String, fingerprint: String },
 }
@@ -108,7 +139,9 @@ struct Screen {
     tor: bool,
     selected: Option<String>,
     question: Question,
+    manual: bool,
     naming: bool,
+    setup: bool,
     draft: Editor,
     answer: Editor,
     waiting: bool,
@@ -130,7 +163,9 @@ impl Screen {
             tor,
             selected: None,
             question: Question::Message,
+            manual: false,
             naming: false,
+            setup: false,
             draft: Editor::default(),
             answer: Editor::default(),
             waiting: true,
@@ -164,6 +199,19 @@ impl Screen {
                 self.selected = selected;
                 return;
             }
+            Update::Contacts(rows) => {
+                self.open(Panel::Contacts { rows, index: 0 });
+                return;
+            }
+            Update::Setup(start) => {
+                self.setup = start;
+                if start {
+                    // A new conversation must never inherit another recipient's draft.
+                    self.draft = Editor::default();
+                    self.entries.clear();
+                }
+                return;
+            }
             Update::Help => {
                 self.open(Panel::Help);
                 return;
@@ -173,6 +221,7 @@ impl Screen {
                 return;
             }
             Update::Reset => {
+                self.setup = false;
                 self.entries.clear();
                 self.draft = Editor::default();
                 Entry::Notice("Chat removed. Exchange new invitations to start again.".into())

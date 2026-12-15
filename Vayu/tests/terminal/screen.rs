@@ -20,6 +20,8 @@ impl Client {
     /// * `port` - Local test relay
     fn open(path: &Path, port: &str) -> Self {
         let mut command = CommandBuilder::new(VAYU);
+        // Exercise the terminal fallback without modifying the developer's clipboard.
+        command.env("SSH_CONNECTION", "test");
         command.env("TERM", "xterm-256color");
         command.args(["--profile", path.to_str().unwrap(), "--port", port]);
         let mut terminal = Terminal::spawn(command);
@@ -164,6 +166,12 @@ fn screen_actions_and_resize_preserve_the_session() {
     client.keys("\x13");
     client.wait("Your invitation");
     client.wait("vayu2:");
+    client.wait("Ctrl+T Select");
+    client.keys("\x14");
+    client.wait("Drag to select");
+    client.wait("vayu2:");
+    client.keys("\x1b");
+    client.wait("Your invitation");
     client.wait("Navigate");
     client.keys("\x1b");
     client.wait("Ctrl+K Actions");
@@ -218,4 +226,87 @@ fn shortcuts_establish_a_chat_and_show_queued_delivery() {
     assert!(!screen.contains("Queued"));
     assert!(!screen.contains("#1"));
     drop(server);
+}
+
+/// ### Adding a contact or cancelling an invitation keeps the draft with its recipient
+#[test]
+fn contacts_preserve_the_open_chat_and_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let bell_path = root.path().join("bell");
+    let watson_path = root.path().join("watson");
+    let holmes_path = root.path().join("holmes");
+    drop(resume::saved_chat(&bell_path, &watson_path).unwrap());
+    drop(vayu::profile::Profile::create(&holmes_path, PASSPHRASE).unwrap());
+    let (_server, port) = relay();
+    let mut bell = Client::open(&bell_path, &port);
+    let mut holmes = Client::open(&holmes_path, &port);
+    let (mut watson, _) = resume::reopen(&watson_path, &port);
+    bell.wait("To Watson");
+    bell.keys("Only for Watson");
+    bell.wait("Only for Watson");
+    bell.verify("Holmes", holmes.share());
+    bell.wait("Still chatting with Watson.");
+    bell.keys("\x0c");
+    bell.wait("Verified");
+    bell.wait("Open chat");
+    bell.wait("Navigate");
+    // Click Holmes, the first alphabetical entry on an 80 × 24 screen.
+    bell.keys("\x1b[<0;6;6M\x1b[<0;6;6m");
+    bell.wait("Paste invitation from Holmes");
+    bell.keys("\x1b");
+    bell.wait("Cancelled.");
+    assert!(bell.wait("Only for Watson").contains("To Watson"));
+    bell.keys("\r");
+    watson.until("Bell: Only for Watson");
+    bell.wait("Confirmed");
+    bell.keys("\x11");
+    bell.closed(true);
+
+    let mut bell = Client::open(&bell_path, &port);
+    bell.wait("To Watson");
+    bell.keys("\x0c");
+    bell.wait("Holmes");
+    bell.wait("Navigate");
+    bell.keys("\x1b[B\r");
+    bell.wait("To Watson");
+    bell.keys("\x11");
+    bell.closed(true);
+}
+
+/// ### Cancelling a replacement key retains the warning without trusting the new key
+#[test]
+fn contacts_flag_a_cancelled_key_change() {
+    let root = tempfile::tempdir().unwrap();
+    let bell_path = root.path().join("bell");
+    drop(resume::saved_chat(&bell_path, &root.path().join("watson")).unwrap());
+    let other = root.path().join("other");
+    drop(vayu::profile::Profile::create(&other, PASSPHRASE).unwrap());
+    let (_server, port) = relay();
+    let mut bell = Client::open(&bell_path, &port);
+    let (token, fingerprint) = Client::open(&other, &port).share();
+    bell.terminal
+        .master
+        .resize(PtySize { rows: 12, cols: 40, ..PtySize::default() })
+        .unwrap();
+    bell.parser.set_size(12.try_into().unwrap(), 40.try_into().unwrap());
+    bell.wait("To Watson");
+    bell.keys("\x0e");
+    bell.wait("Contact name");
+    bell.keys("Watson\r");
+    bell.wait("Paste invitation");
+    bell.keys(&format!("\x1b[200~{token}\x1b[201~\r"));
+    bell.wait("Key changed");
+    bell.wait("Trusted fingerprint");
+    bell.wait("Scroll");
+    bell.keys("\x1b[6~\x1b[6~");
+    bell.wait(&fingerprint[36..]);
+    bell.keys("\x1b");
+    bell.wait("Cancelled.");
+    bell.keys("\x0c");
+    bell.wait("Check key");
+    bell.wait("Navigate");
+    bell.keys("\r");
+    bell.wait("Paste invitation from Wat");
+    bell.keys("\x11");
+    bell.closed(true);
 }

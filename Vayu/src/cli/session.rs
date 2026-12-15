@@ -28,7 +28,8 @@ use super::{
 };
 
 /// ### Interactive commands shown to the user
-const HELP: &str = "/share       Generate a fresh invitation and show my fingerprint.
+const HELP: &str = "/contacts    List saved contacts and verification warnings.
+/share       Generate a fresh invitation and show my fingerprint.
 /add NAME    Paste their invitation and verify their fingerprint if needed.
 /chat        Start a conversation with the selected contact.
 /retry       Retry unconfirmed messages in this chat.
@@ -54,7 +55,7 @@ enum Prompt {
     #[default]
     Command,
     Invitation(String),
-    Fingerprint(String, Invitation),
+    Fingerprint(String, Invitation, String, bool),
     Reset,
 }
 
@@ -186,7 +187,9 @@ impl Session {
         let question = match &self.prompt {
             Prompt::Command => Question::Message,
             Prompt::Invitation(name) => Question::Invitation(display(name)),
-            Prompt::Fingerprint(name, _) => Question::Fingerprint(display(name)),
+            Prompt::Fingerprint(name, _, digest, changed) => {
+                Question::Fingerprint { name: display(name), digest: digest.clone(), changed: *changed }
+            }
             Prompt::Reset => Question::Reset,
         };
         let selected = self.peer.as_ref().map(|peer| match peer {
@@ -242,12 +245,12 @@ impl Session {
     fn input(&mut self, line: &str) -> VayuResult<bool> {
         match mem::take(&mut self.prompt) {
             Prompt::Invitation(name) if !line.trim().is_empty() => self.add(name, line)?,
-            Prompt::Fingerprint(name, invitation) if !line.trim().is_empty() => {
-                if !line.trim().eq_ignore_ascii_case(&fingerprint(invitation.public_key())?) {
+            Prompt::Fingerprint(name, invitation, digest, _) if !line.trim().is_empty() => {
+                if !line.trim().eq_ignore_ascii_case(&digest) {
                     self.out.error("Fingerprint mismatch. Contact verification was cancelled.");
                 } else {
                     self.profile.verify_invitation(&name, &invitation)?;
-                    self.select(name, invitation, "Contact verified");
+                    self.select(name, invitation, "Contact verified")?;
                 }
             }
             Prompt::Reset if line.trim() == "yes" => {
@@ -259,6 +262,20 @@ impl Session {
                 "" => {}
                 "/quit" => return Ok(true),
                 "/help" => self.out.emit(Update::Help),
+                "/contacts" => {
+                    let active = self.profile.conversation_contact()?;
+                    let rows = self
+                        .profile
+                        .contacts()?
+                        .into_iter()
+                        .map(|(name, status)| output::Contact {
+                            active: active.as_ref() == Some(&name),
+                            changed: status == ContactStatus::KeyChanged,
+                            name,
+                        })
+                        .collect();
+                    self.out.emit(Update::Contacts(rows));
+                }
                 "/share" => self.share()?,
                 "/chat" => self.chat()?,
                 "/retry" => {
@@ -321,19 +338,27 @@ impl Session {
             return Ok(());
         }
 
-        self.out
-            .notice(format!("Their fingerprint: {}", fingerprint(invitation.public_key())?));
+        let digest = fingerprint(invitation.public_key())?;
+        if matches!(self.out, Output::Plain) {
+            self.out.notice(format!("Their fingerprint: {digest}"));
+        }
         // Record a changed key before prompting, even if the user cancels or quits.
-        match self.profile.check_invitation(&name, &invitation)? {
+        let status = self.profile.check_invitation(&name, &invitation)?;
+        match status {
             ContactStatus::Verified => {
-                self.select(name, invitation, "Contact already verified");
+                self.select(name, invitation, "Contact already verified")?;
                 return Ok(());
             }
-            ContactStatus::Unverified => self.out.notice("This contact is unverified."),
+            ContactStatus::Unverified if matches!(self.out, Output::Plain) => {
+                self.out.notice("This contact is unverified.")
+            }
+            ContactStatus::Unverified => {}
             ContactStatus::KeyChanged => self.out.error(format!("Warning: {}", Error::ContactKeyChanged)),
         }
-        self.out.notice("Compare through a trusted channel before proceeding.");
-        self.prompt = Prompt::Fingerprint(name, invitation);
+        if matches!(self.out, Output::Plain) {
+            self.out.notice("Compare through a trusted channel before proceeding.");
+        }
+        self.prompt = Prompt::Fingerprint(name, invitation, digest, status == ContactStatus::KeyChanged);
         Ok(())
     }
 
@@ -344,9 +369,23 @@ impl Session {
     /// * `name` - Local name for the verified contact
     /// * `invitation` - Validated invitation holding the signed mailbox
     /// * `status` - Status displayed before selecting the peer
-    fn select(&mut self, name: String, invitation: Invitation, status: &str) {
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::Database`] if the open chat cannot be checked
+    fn select(&mut self, name: String, invitation: Invitation, status: &str) -> VayuResult<()> {
+        // Saving a contact in the TUI must not redirect an open conversation.
+        if matches!(self.out, Output::Screen(_))
+            && let Some(active) = self.profile.conversation_contact()?
+        {
+            self.out
+                .notice(format!("{status}. Saved {}. Still chatting with {}.", display(&name), display(&active)));
+            return Ok(());
+        }
+        self.out.emit(Update::Setup(true));
         self.out.notice(format!("{status}. Selected {}.", display(&name)));
         self.peer = Some(Peer::Invited(name, invitation));
+        Ok(())
     }
 
     /// ### Create the group and send its Welcome through the relay
@@ -368,6 +407,7 @@ impl Session {
             }
         })?;
         result?;
+        self.out.emit(Update::Setup(false));
         self.out
             .notice("Relay accepted the conversation invitation. Recipient confirmation is unavailable.");
         Ok(())
@@ -447,6 +487,7 @@ impl Session {
             PayloadKind::Welcome => {
                 let (name, _) = self.peer.as_ref().ok_or(Error::ContactUnverified)?.invitation(&self.profile)?;
                 self.profile.join(name, bytes)?;
+                self.out.emit(Update::Setup(false));
                 self.out.notice(format!("Conversation with {} ready.", display(name)));
             }
             PayloadKind::Message => {

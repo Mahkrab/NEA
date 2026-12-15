@@ -55,6 +55,24 @@ pub fn fingerprint(public_key: &[u8]) -> Result<String> {
 
 /// ### Manage verified contacts in a profile
 impl Profile {
+    /// ### List saved names and key warnings without exporting the keys
+    ///
+    /// The list is for display only. Sending still checks the current pin and mailbox.
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::Database`] if any contact record cannot be read
+    pub fn contacts(&self) -> Result<Vec<(String, ContactStatus)>> {
+        let mut query = self
+            .connection
+            .prepare("SELECT name, needs_verification FROM contacts ORDER BY name COLLATE NOCASE, name")?;
+        let rows = query.query_map([], |row| {
+            let status = if row.get::<_, bool>(1)? { ContactStatus::KeyChanged } else { ContactStatus::Verified };
+            Ok((row.get(0)?, status))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// ### Read a trusted contact pin without changing verification state
     ///
     /// Returns [`Error::ContactUnverified`] for a missing pin and

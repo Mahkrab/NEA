@@ -1,5 +1,6 @@
 //! Responsive layout. Draw controls and register their hit areas together.
 
+mod contacts;
 mod panels;
 mod transcript;
 
@@ -56,6 +57,9 @@ impl Screen {
         frame.render_widget(Line::from(vec!["  ◈ ".fg(MINT), "VAYU".bold().fg(INK)]), row(area, 0));
         let route = if self.tor { "● Tor connected" } else { "● Local relay" };
         label(frame, Rect::new(width - 18, 0, 18, 1), route, MINT);
+        if self.panel.is_none() && !self.naming && matches!(self.question, Question::Message) {
+            self.button(frame, Rect::new(width - 31, 0, 12, 1), "Contacts", Action::Contacts, false);
+        }
         if self.panel.is_some() {
             let footer = row(area, height - 1);
             frame.render_widget(Block::new().bg(SURFACE), footer);
@@ -74,10 +78,15 @@ impl Screen {
         frame.render_widget(Line::from(title).bold(), Rect::new(chat.x, 2, chat.width - 11, 1));
         self.button(frame, Rect::new(chat.right() - 10, 2, 10, 1), " Actions ▾", Action::Menu, false);
         let feed = Rect::new(chat.x, 4, chat.width, height - 9);
-        if self.entries.is_empty() && !self.waiting && !self.naming && height >= 18 {
+        if self.naming || matches!(self.question, Question::Invitation(_) | Question::Fingerprint { .. }) {
+            self.guide(frame, feed);
+        } else if self.entries.is_empty() && !self.waiting && height >= 18 {
             self.welcome(frame, feed);
         } else {
             self.transcript(frame, feed);
+        }
+        if self.setup && !self.naming && matches!(self.question, Question::Message) {
+            self.button(frame, row(chat, 2), " Ctrl+G Start chat · or wait for them to start ", Action::Chat, true);
         }
         self.composer(frame, Rect::new(chat.x, height - 5, chat.width, 3));
         let footer = row(area, height - 1);
@@ -94,7 +103,7 @@ impl Screen {
                     self.button(frame, Rect::new(x, height - 1, w, 1), name, action, false);
                 }
             }
-            if self.scroll > 0 && width >= 60 {
+            if self.scroll > 0 && width >= 60 && !self.naming && matches!(self.question, Question::Message) {
                 self.button(frame, Rect::new(width - 15, height - 1, 15, 1), " ↓ Latest ", Action::Latest, true);
             }
         }
@@ -114,7 +123,8 @@ impl Screen {
         label(frame, row(inner, 1), "MESSAGES", MUTED);
         let current = self.selected.as_deref().unwrap_or("New conversation");
         frame.render_widget(Line::from(format!(" ◆ {current}")).bg(RAISED).fg(LILAC).bold(), row(inner, 3));
-        label(frame, row(inner, 6), "QUICK ACTIONS", MUTED);
+        self.button(frame, row(inner, 5), "Contacts       Ctrl+L", Action::Contacts, false);
+        label(frame, row(inner, 7), "QUICK ACTIONS", MUTED);
         for (i, &(action, name, key)) in ACTIONS[..4].iter().enumerate() {
             let rect = row(inner, 8 + i as u16 * 2);
             self.action_row(frame, rect, action, name, key, false);
@@ -146,7 +156,7 @@ impl Screen {
         let (title, button) = match &self.question {
             _ if self.naming => ("Contact name".into(), "Next"),
             Question::Invitation(name) => (format!("Paste invitation from {name}"), "Next"),
-            Question::Fingerprint(name) => (format!("Trusted fingerprint for {name}"), "Verify"),
+            Question::Fingerprint { name, .. } => (format!("Trusted fingerprint for {name}"), "Verify"),
             Question::Reset => ("Delete chat + retries? yes".into(), "Reset"),
             Question::Message => (
                 self.selected

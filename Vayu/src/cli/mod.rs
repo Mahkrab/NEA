@@ -32,7 +32,7 @@ For local tests use a separate profile and --port PORT without Tor options.
 
 Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Reconnecting collects waiting messages automatically. Both clients must be online to start a chat.
-Use Ctrl+K for actions, Ctrl+Q to quit, or --plain for a line-by-line session.
+Use Ctrl+K for actions, Ctrl+L for contacts, Ctrl+Q to quit, or --plain for a line-by-line session.
 ";
 
 type Result<T> = std::result::Result<T, CliError>;

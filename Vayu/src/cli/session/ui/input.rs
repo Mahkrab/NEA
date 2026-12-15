@@ -28,9 +28,12 @@ pub(super) enum Action {
     Submit,
     Edit,
     Close,
+    Manual,
     CopyInvite,
     CopyKey,
     Latest,
+    Contacts,
+    Choose(usize),
 }
 
 /// ### Menu order and shortcuts shared with the sidebar
@@ -39,6 +42,7 @@ pub(super) const ACTIONS: &[(Action, &str, char)] = &[
     (Action::Add, "Add contact", 'n'),
     (Action::Chat, "Start chat", 'g'),
     (Action::Retry, "Retry pending", 'r'),
+    (Action::Contacts, "Contacts", 'l'),
     (Action::Help, "Help", 'p'),
     (Action::Reset, "Reset chat", 'x'),
     (Action::Quit, "Quit", 'q'),
@@ -64,6 +68,18 @@ impl Screen {
     /// * Terminal writes can fail during a clipboard request
     pub(super) fn handle(&mut self, event: event::Event, events: &SyncSender<Event>) -> io::Result<bool> {
         use event::Event as Input;
+        if self.manual {
+            match event {
+                Input::Key(key) if key.kind == KeyEventKind::Press => {
+                    self.manual = false;
+                    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
+                        self.activate(Action::Quit, events)?;
+                    }
+                    return Ok(true);
+                }
+                _ => return Ok(matches!(event, Input::Resize(..))),
+            }
+        }
         let action = match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Input::Paste(text) if self.panel.is_none() && !self.waiting => {
@@ -110,8 +126,16 @@ impl Screen {
     /// * `rows` - Positive values move towards older messages
     fn scroll_by(&mut self, rows: isize) -> Option<Action> {
         match &mut self.panel {
+            Some(Panel::Contacts { rows: contacts, index }) => {
+                *index = index
+                    .saturating_add_signed(-rows.signum())
+                    .min(contacts.len().saturating_sub(1));
+            }
             Some(Panel::Actions(i)) => *i = i.saturating_add_signed(-rows.signum()).min(ACTIONS.len() - 1),
             Some(_) => self.panel_scroll = self.panel_scroll.saturating_add_signed(-rows),
+            None if self.naming || matches!(self.question, Question::Invitation(_) | Question::Fingerprint { .. }) => {
+                self.scroll = self.scroll.saturating_add_signed(-rows);
+            }
             None => self.scroll = self.scroll.saturating_add_signed(rows),
         }
         None
@@ -127,6 +151,8 @@ impl Screen {
                 Char('q') => Some(Action::Quit),
                 Char('c') => Some(Action::Close),
                 Char('k') => Some(if self.panel.is_some() { Action::Close } else { Action::Menu }),
+                Char('n') if matches!(self.panel, Some(Panel::Share { .. })) => Some(Action::Add),
+                Char('t') if matches!(self.panel, Some(Panel::Share { .. })) => Some(Action::Manual),
                 Char('y') if matches!(self.panel, Some(Panel::Share { .. })) => Some(Action::CopyInvite),
                 Char('f') if matches!(self.panel, Some(Panel::Share { .. })) => Some(Action::CopyKey),
                 Char(c) if !matches!(self.panel, Some(Panel::Share { .. })) => {
@@ -148,6 +174,9 @@ impl Screen {
             Tab => self.scroll_by(-1),
             Enter if key.kind == KeyEventKind::Press => match self.panel {
                 Some(Panel::Actions(i)) => Some(ACTIONS[i].0),
+                Some(Panel::Contacts { ref rows, index }) => {
+                    Some(if rows.is_empty() { Action::Add } else { Action::Choose(index) })
+                }
                 Some(_) => Some(Action::Close),
                 None => Some(Action::Submit),
             },
@@ -191,23 +220,33 @@ impl Screen {
             self.open(Panel::Help);
             return Ok(());
         }
-        if let Some(Panel::Share { token, fingerprint }) = &self.panel {
+        if let Some(Panel::Share { token, fingerprint }) = &self.panel
+            && action != Add
+        {
             let text = match action {
+                Manual => {
+                    self.manual = true;
+                    return Ok(());
+                }
                 CopyInvite => token,
                 CopyKey => fingerprint,
                 _ => return Ok(()),
             };
+            if super::clipboard::copy(text) {
+                self.feedback = Some("Copied to clipboard · Ctrl+T to select manually".into());
+                return Ok(());
+            }
             // OSC 52 is opt-in. Never copy received content or read the clipboard.
             let mut out = io::stdout().lock();
             write!(out, "\x1b]52;c;{}\x07", STANDARD.encode(text))?;
             out.flush()?;
-            self.feedback = Some("Copy requested · requires clipboard support".into());
+            self.feedback = Some("Copy requested · Ctrl+T to select manually".into());
             return Ok(());
         }
         if self.waiting {
             return Ok(());
         }
-        self.panel = None;
+        let previous = self.panel.take();
         self.feedback = None;
         let prompting = !matches!(self.question, Question::Message);
         let line = match action {
@@ -239,11 +278,21 @@ impl Screen {
                 self.feedback = Some("Esc cancels the current question".into());
                 return Ok(());
             }
-            Add | Chat | Reset if !self.draft.text.is_empty() => {
+            Contacts => "/contacts".into(),
+            Choose(index) => {
+                let Some(Panel::Contacts { rows, .. }) = previous else { return Ok(()) };
+                let Some(contact) = rows.get(index) else { return Ok(()) };
+                if contact.active && !contact.changed {
+                    return Ok(());
+                }
+                format!("/add {}", contact.name)
+            }
+            Chat | Reset if !self.draft.text.is_empty() => {
                 self.feedback = Some("Finish or clear your draft first".into());
                 return Ok(());
             }
             Add => {
+                self.scroll = 0;
                 self.naming = true;
                 return Ok(());
             }

@@ -166,7 +166,7 @@ I took the idea of keeping shortcuts next to the actions from looking at [termin
 
  MESSAGES              Watson                            Actions
    Watson
-                       You  Confirmed
+ Contacts      Ctrl+L  You  Confirmed
  QUICK ACTIONS         Are you free tomorrow?
  Share invite  Ctrl+S
  Add contact   Ctrl+N  Watson
@@ -179,6 +179,10 @@ I took the idea of keeping shortcuts next to the actions from looking at [termin
 ```
 
 I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries on screen and in scrollback for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
+
+I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. Selecting the open chat takes me back to my draft. For another contact I ask for a fresh invitation because the saved fingerprint alone can't start a new conversation.
+
+I use a separate input box for the name, invitation and fingerprint so I can press Esc without losing my message. If the key has changed, I keep the warning even if I cancel. I need to check the new fingerprint through a trusted channel before I can send anything to that contact again.
 
 I still have one conversation per profile. To support switching, I'll give each chat its own MLS group. If Holmes writes to me while I'm typing to Watson, I want his chat to show an unread message and my draft to stay with Watson.
 

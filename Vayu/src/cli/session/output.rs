@@ -10,8 +10,19 @@ pub(super) enum Question {
     #[default]
     Message,
     Invitation(String),
-    Fingerprint(String),
+    Fingerprint {
+        name: String,
+        digest: String,
+        changed: bool,
+    },
     Reset,
+}
+
+/// ### Contact list row, independent of the current send destination
+pub(super) struct Contact {
+    pub name: String,
+    pub changed: bool,
+    pub active: bool,
 }
 
 /// ### Updates safe to display after the session has checked the input
@@ -21,6 +32,8 @@ pub(super) enum Update {
         selected: Option<String>,
         accepted: bool,
     },
+    Contacts(Vec<Contact>),
+    Setup(bool),
     Help,
     Share(String, String),
     Notice(String),
@@ -65,7 +78,22 @@ impl Output {
             return;
         }
         match update {
-            Update::Ready { .. } => {}
+            Update::Ready { .. } | Update::Setup(_) => {}
+            Update::Contacts(rows) => {
+                if rows.is_empty() {
+                    println!("No contacts yet. Use /add NAME.");
+                }
+                for row in rows {
+                    let status = if row.changed {
+                        "Check key"
+                    } else if row.active {
+                        "Open chat"
+                    } else {
+                        "Verified"
+                    };
+                    println!("{}  {status}", super::display(&row.name));
+                }
+            }
             Update::Help => println!("{HELP}"),
             Update::Notice(text) | Update::Error(text) => println!("{text}"),
             Update::Share(token, key) => println!("Invitation: {token}\nMy fingerprint: {key}"),
