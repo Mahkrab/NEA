@@ -12,6 +12,7 @@ use super::{VAYU, Terminal, PASSPHRASE, CommandBuilder};
 /// * `arguments` - Additional options for this launch
 fn isolated(path: &Path, arguments: &[&str]) -> Terminal {
     let mut command = CommandBuilder::new(VAYU);
+    command.arg("--plain");
     #[cfg(target_os = "linux")]
     command.env("XDG_DATA_HOME", path);
     #[cfg(not(target_os = "linux"))]

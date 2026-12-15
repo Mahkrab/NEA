@@ -122,7 +122,7 @@ After the first successful login I save the checked address. Next time I run `va
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
 | Relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
 
-Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
+One session owns the unlocked profile and its OpenMLS state. It handles my commands and incoming messages in order. A separate reader listens to the relay. I can carry on typing while messages arrive because only the interface draws on the screen.
 
 ### Example command-line session
 
@@ -149,9 +149,38 @@ vayu --profile ~/vayu-watson-local --port 7000
 
 The local relay listens on port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
 
-Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu2:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
+I can use `vayu --plain` for the original line interface. Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu2:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
 
 Once both clients have added the other contact, Bell runs `/chat`. Watson waits for the client to report that the conversation is ready. Then both can type a message and press Enter. `/help` lists the commands, `/send TEXT` handles messages starting with a slash, and `/quit` closes the client.
+
+### Terminal interface
+
+With the original `>` prompt I had to look back through the terminal to see who I'd selected. When I saw three retries followed by three rejected messages, I couldn't tell which were outgoing and which were incoming.
+
+For [O14](/docs/project/analysis/README.md#objectives-and-success-criteria) I kept the usual `vayu` command and passphrase prompt. Once I've logged in, I use [Ratatui](https://ratatui.rs/) to draw the screen and Crossterm to read keys, clicks, pasted text and changes to the terminal size.
+
+I took the idea of keeping shortcuts next to the actions from looking at [terminal apps](https://ratatui.rs/showcase/apps/). I also liked being able to bring up a list of commands from the keyboard, as in [GitHub's command palette](https://docs.github.com/en/get-started/accessibility/github-command-palette). I can press `Ctrl+K` or click Actions. On a wider screen I can use the shortcuts in the sidebar directly.
+
+```text
+ VAYU                                              Tor connected
+
+ MESSAGES              Watson                            Actions
+   Watson
+                       You  Confirmed
+ QUICK ACTIONS         Are you free tomorrow?
+ Share invite  Ctrl+S
+ Add contact   Ctrl+N  Watson
+ Start chat    Ctrl+G  What time?
+ Retry pending Ctrl+R
+                       To Watson
+                       Around midday.                       Send
+
+ Ctrl+K Actions   Ctrl+P Help   Ctrl+Q Quit
+```
+
+I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries on screen and in scrollback for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
+
+I still have one conversation per profile. To support switching, I'll give each chat its own MLS group. If Holmes writes to me while I'm typing to Watson, I want his chat to show an unread message and my draft to stay with Watson.
 
 ### Reopening a conversation
 
@@ -182,7 +211,7 @@ The relay checks the length and header before allocating space for the payload. 
 
 ### Setting up a conversation
 
-Each profile can hold one active conversation. The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the Welcome against the selected, verified contact. Each client decides which contact to trust.
+The current client supports one conversation per profile. The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the Welcome against the selected, verified contact. Each client decides which contact to trust.
 
 ```mermaid
 sequenceDiagram
@@ -281,7 +310,7 @@ sequenceDiagram
     A->>A: Verify signature and match to a pending message
 ```
 
-Bell's client uses Watson's address and the original login challenge to check the signature itself. It matches the address and message identifier against the ones it saved before sending. Bell first sees `Message #1 awaiting receipt.` and only after those checks does he see `Message #1: recipient confirmed receipt.` I still rely on Watson's client to sign only after processing the message. I can't tell whether Watson read it.
+Bell's client uses Watson's address and the original login challenge to check the signature itself. It matches the address and message identifier against the ones it saved before sending. Bell sees `Awaiting receipt` change to `Confirmed` once those checks pass. I still rely on Watson's client to sign only after processing the message. I can't tell whether Watson read it.
 
 ### Retrying a message
 

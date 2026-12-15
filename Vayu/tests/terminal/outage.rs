@@ -61,7 +61,7 @@ fn client(profile: &Path, port: &str, setup: Option<&str>) -> Terminal {
     let mut command = CommandBuilder::new("strace");
     command.args(["-f", "-qq", "-e", "trace=socket,connect", "-o"]);
     command.arg(profile.join("sockets"));
-    command.args([VAYU, "--profile", profile.to_str().unwrap(), "--socks-port", port]);
+    command.args([VAYU, "--plain", "--profile", profile.to_str().unwrap(), "--socks-port", port]);
     if setup.is_some() {
         command.arg("--tor");
     }

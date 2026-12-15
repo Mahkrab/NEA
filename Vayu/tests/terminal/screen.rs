@@ -1,0 +1,221 @@
+//! Drive the default terminal with real key and mouse sequences.
+//! Check the reconstructed display because Ratatui only redraws changed cells.
+
+use std::{io::Write, path::Path, time::Instant};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+use super::{VAYU, TIMEOUT, Terminal, PtySize, PASSPHRASE, CommandBuilder, relay, resume};
+
+/// ### A disposable client with an emulated terminal screen
+struct Client {
+    terminal: Terminal,
+    parser: vt100::Parser,
+}
+
+impl Client {
+    /// ### Open a saved test profile in the full-screen interface
+    ///
+    /// * `path` - Disposable profile
+    /// * `port` - Local test relay
+    fn open(path: &Path, port: &str) -> Self {
+        let mut command = CommandBuilder::new(VAYU);
+        command.env("TERM", "xterm-256color");
+        command.args(["--profile", path.to_str().unwrap(), "--port", port]);
+        let mut terminal = Terminal::spawn(command);
+        terminal.hidden("Profile passphrase: ", PASSPHRASE);
+        let mut client = Self { terminal, parser: vt100::Parser::default() };
+        client.wait("Ctrl+K Actions");
+        assert!(client.parser.screen().alternate_screen());
+        client
+    }
+
+    /// ### Wait for visible text without logging the contents of the terminal
+    ///
+    /// * `text` - A known label or synthetic message
+    #[track_caller]
+    fn wait(&mut self, text: &str) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let screen = self.parser.screen().contents();
+            if screen.contains(text) {
+                return screen;
+            }
+            let bytes = self
+                .terminal
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("missing screen text: {text}"));
+            self.parser.process(&bytes);
+        }
+    }
+
+    /// ### Send raw terminal input without adding a newline
+    ///
+    /// * `keys` - UTF-8 text or control sequences
+    fn keys(&mut self, keys: &str) {
+        self.terminal.writer.write_all(keys.as_bytes()).unwrap();
+        self.terminal.writer.flush().unwrap();
+    }
+
+    /// ### Capture an explicit OSC 52 copy request inside the test PTY
+    ///
+    /// * `shortcut` - Copy the local invitation or fingerprint
+    fn copied(&mut self, shortcut: &str) -> String {
+        self.keys(shortcut);
+        let mut stream = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let bytes = self
+                .terminal
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            self.parser.process(&bytes);
+            stream.extend(bytes);
+            if let Some(start) = stream.windows(7).position(|part| part == b"\x1b]52;c;")
+                && let Some(end) = stream[start..].iter().position(|byte| *byte == 7)
+            {
+                return String::from_utf8(STANDARD.decode(&stream[start + 7..start + end]).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// ### Share the two values separately without using the system clipboard
+    fn share(&mut self) -> (String, String) {
+        self.keys("\x13");
+        self.wait("Your invitation");
+        self.wait("Navigate");
+        let token = self.copied("\x19");
+        let fingerprint = self.copied("\x06");
+        self.keys("\x1b");
+        self.wait("Ctrl+K Actions");
+        (token, fingerprint)
+    }
+
+    /// ### Complete contact verification with the other test client's known fingerprint
+    ///
+    /// * `name` - Local name
+    /// * `details` - Invitation and independently copied fingerprint
+    fn verify(&mut self, name: &str, details: (String, String)) {
+        self.keys("\x0e");
+        self.wait("Contact name");
+        self.keys(&format!("{name}\r"));
+        self.wait("Paste invitation");
+        self.keys(&format!("\x1b[200~{}\x1b[201~\r", details.0));
+        self.wait("Trusted fingerprint");
+        self.keys(&format!("\x1b[200~{}\x1b[201~\r", details.1));
+        self.wait("Contact verified");
+    }
+
+    /// ### Check terminal restoration after the child exits
+    fn closed(mut self, success: bool) {
+        self.terminal.exit(success);
+        while let Ok(bytes) = self.terminal.output.recv_timeout(TIMEOUT) {
+            self.parser.process(&bytes);
+        }
+        assert!(!self.parser.screen().alternate_screen());
+        assert!(!self.parser.screen().contents().contains(PASSPHRASE));
+    }
+}
+
+/// ### An incoming message leaves the draft and cursor intact until the user clicks Send
+#[test]
+fn incoming_message_preserves_draft_and_mouse_send_confirms() {
+    let root = tempfile::tempdir().unwrap();
+    let bell_path = root.path().join("bell");
+    let watson_path = root.path().join("watson");
+    drop(resume::saved_chat(&bell_path, &watson_path).unwrap());
+    let (_relay, port) = relay();
+    let mut bell = Client::open(&bell_path, &port);
+    bell.wait("To Watson");
+    let (mut watson, _) = resume::reopen(&watson_path, &port);
+    bell.keys("Café !\x1b[D");
+    bell.wait("Café !");
+    watson.line("Still typing?");
+    let screen = bell.wait("Still typing?");
+    assert!(screen.contains("Café !"));
+    bell.keys("☕");
+    bell.wait("Café ☕!");
+    // SGR mouse coordinates are one-based. The default PTY is 80 by 24.
+    bell.keys("\x1b[<0;74;21M\x1b[<0;74;21m");
+    watson.until("Bell: Café ☕!");
+    bell.wait("Confirmed");
+    bell.keys("\x11");
+    bell.closed(true);
+}
+
+/// ### Exercise menus, cancellation, paste isolation and a relay failure after resize
+#[test]
+fn screen_actions_and_resize_preserve_the_session() {
+    let root = tempfile::tempdir().unwrap();
+    drop(vayu::profile::Profile::create(root.path(), PASSPHRASE).unwrap());
+    let (relay, port) = relay();
+    let mut client = Client::open(root.path(), &port);
+    client.wait("Start a private chat");
+    client.keys("\x0b");
+    client.wait("Retry pending");
+    client.keys("\x1b[B\r");
+    client.wait("Contact name");
+    client.keys("Watson\r");
+    client.wait("Paste invitation from Watson");
+    client.keys("\x1b");
+    client.wait("Cancelled.");
+    client.keys("\x13");
+    client.wait("Your invitation");
+    client.wait("vayu2:");
+    client.wait("Navigate");
+    client.keys("\x1b");
+    client.wait("Ctrl+K Actions");
+    client.keys("\x1b[200~Draft\n/quit\x1b[201~");
+    client.wait("Draft /quit");
+    client
+        .terminal
+        .master
+        .resize(PtySize { rows: 28, cols: 110, ..PtySize::default() })
+        .unwrap();
+    client.parser.set_size(28.try_into().unwrap(), 110.try_into().unwrap());
+    client.wait("QUICK ACTIONS");
+    client.wait("Draft /quit");
+    client.keys("\x1b[<0;5;28M\x1b[<0;5;28m");
+    client.wait("Ctrl+X");
+    client.wait("Navigate");
+    client.keys("\x1b");
+    client.wait("Ctrl+K Actions");
+    client.keys("\r");
+    let screen = client.wait("Error:");
+    assert!(screen.contains("Draft /quit"));
+    drop(relay);
+    client.wait("Relay connection lost.");
+    client.closed(false);
+}
+
+/// ### Start a chat using just shortcuts and check delivery after the recipient leaves
+#[test]
+fn shortcuts_establish_a_chat_and_show_queued_delivery() {
+    let root = tempfile::tempdir().unwrap();
+    let (server, port) = relay();
+    let open = |name: &str| {
+        let path = root.path().join(name);
+        drop(vayu::profile::Profile::create(&path, PASSPHRASE).unwrap());
+        Client::open(&path, &port)
+    };
+    let mut bell = open("bell");
+    let mut watson = open("watson");
+    let bell_details = bell.share();
+    let watson_details = watson.share();
+    bell.verify("Watson", watson_details);
+    watson.verify("Bell", bell_details);
+    bell.keys("\x07");
+    watson.wait("Conversation with Bell ready.");
+    watson.keys("\x11");
+    watson.closed(true);
+    bell.keys("Waiting for Watson\r");
+    assert!(!bell.wait("Queued").contains("#1"));
+    let mut watson = Client::open(&root.path().join("watson"), &port);
+    watson.wait("Waiting for Watson");
+    let screen = bell.wait("Confirmed");
+    assert!(!screen.contains("Queued"));
+    assert!(!screen.contains("#1"));
+    drop(server);
+}

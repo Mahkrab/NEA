@@ -118,6 +118,12 @@ Anonymity is scoped to what the service learns in that workflow. A persistent id
 
 Distributed relays, direct peer messaging, portable storage and reduced reliance on libraries are optional extensions. I will treat portable storage and avoiding writes to the system disc as separate from the core anonymity goal.
 
+### Using more than one chat
+
+If a journalist is writing to one source when another gets in touch, they need to know who will receive their reply. An incoming message shouldn't change the recipient or interrupt what they're typing. They also need to tell whether the relay is holding a message or the other person's device has received it.
+
+I found adding a contact awkward myself. I had to remember which details to exchange, what to check and who should start the chat. I want someone opening Vayu for the first time to be able to work that out from the prompts.
+
 ## Modelling the problem
 
 I am modelling a conversation where the sender and recipient may be online at different times. The relay is available to accept a message while the recipient is offline. The recipient can collect it within 14 days of relay acceptance. The relay is intended to run continuously. Its initial in-memory queue is lost if it stops or restarts.
@@ -158,3 +164,4 @@ These are my draft objectives for the [assessed scope](/docs/project/analysis/RE
 | O11 | Hide the client originating IP addresses from the relay in the remote workflow. | Use two separate networks. Inspect relay inputs and logs to verify they lack the clients' originating IPs, and confirm that the clients do not send those addresses in application data. |
 | O12 | Stop remote messaging if the anonymity transport is unavailable. | Disable that transport, try connecting and sending, and verify that no direct relay connection occurs. |
 | O13 | Protect saved client keys and conversation state. | Reopen a profile with the correct passphrase and continue an exchange. Try an incorrect passphrase and verify that the profile stays locked and intact. |
+| O14 | Make it easy to add a contact, switch chats and see who will receive a message. | Give a first-time user two test contacts. Using only the on-screen guidance, they should verify both, switch chats and send the right text to each person. An incoming message must leave their draft and recipient unchanged. Ask them to identify a queued message and a confirmed one. |
