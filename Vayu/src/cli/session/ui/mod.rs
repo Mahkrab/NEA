@@ -129,9 +129,20 @@ enum Entry {
 /// ### Temporary views over the conversation
 enum Panel {
     Actions(usize),
-    Contacts { rows: Vec<super::output::Contact>, index: usize },
+    Contacts { rows: Vec<super::output::Contact>, matches: Vec<usize>, filter: String, index: usize },
     Help,
     Share { token: String, fingerprint: String },
+}
+
+/// ### Session-only state that follows the recipient across switches
+#[derive(Default)]
+struct Chat {
+    entries: VecDeque<Entry>,
+    draft: Editor,
+    scroll: usize,
+    unread: usize,
+    // Count additions until the next draw knows how many terminal rows they occupy.
+    appended: usize,
 }
 
 /// ### State owned exclusively by the terminal thread
@@ -143,14 +154,13 @@ struct Screen {
     manual: bool,
     naming: bool,
     setup: bool,
-    draft: Editor,
     answer: Editor,
     waiting: bool,
     submitted: bool,
-    entries: VecDeque<Entry>,
-    background: HashMap<String, VecDeque<Entry>>,
+    chat: Chat,
+    background: HashMap<String, Chat>,
     panel: Option<Panel>,
-    scroll: usize,
+    guide_scroll: usize,
     panel_scroll: usize,
     hits: Vec<Hit>,
     feedback: Option<String>,
@@ -169,14 +179,13 @@ impl Screen {
             manual: false,
             naming: false,
             setup: false,
-            draft: Editor::default(),
             answer: Editor::default(),
             waiting: true,
             submitted: false,
-            entries: VecDeque::new(),
+            chat: Chat::default(),
             background: HashMap::new(),
             panel: None,
-            scroll: 0,
+            guide_scroll: 0,
             panel_scroll: 0,
             hits: Vec::new(),
             feedback: None,
@@ -185,7 +194,7 @@ impl Screen {
 
     /// ### Preserve the draft while answering verification prompts
     fn editor(&mut self) -> &mut Editor {
-        if self.naming || !matches!(self.question, Question::Message) { &mut self.answer } else { &mut self.draft }
+        if self.naming || !matches!(self.question, Question::Message) { &mut self.answer } else { &mut self.chat.draft }
     }
 
     /// ### Apply a verified session change without touching an unrelated draft
@@ -196,7 +205,7 @@ impl Screen {
             Update::Ready { question, selected, accepted } => {
                 self.waiting = false;
                 if self.submitted && accepted {
-                    self.draft = Editor::default();
+                    self.chat.draft = Editor::default();
                 }
                 self.submitted = false;
                 self.question = question;
@@ -208,26 +217,33 @@ impl Screen {
                 return;
             }
             Update::Contacts(rows) => {
-                self.open(Panel::Contacts { rows, index: 0 });
+                self.open(Panel::Contacts {
+                    matches: (0..rows.len()).collect(),
+                    rows,
+                    filter: String::new(),
+                    index: 0,
+                });
                 return;
             }
             Update::Focus(name) => {
                 if self.selected.as_ref() != Some(&name) {
-                    let previous = std::mem::take(&mut self.entries);
+                    // A typed /open belongs to the old editor, never the restored draft.
+                    if self.submitted {
+                        self.chat.draft = Editor::default();
+                        self.submitted = false;
+                    }
+                    let previous = std::mem::take(&mut self.chat);
                     if let Some(old) = self.selected.replace(name.clone()) {
                         self.background.insert(old, previous);
                     }
-                    self.entries = self.background.remove(&name).unwrap_or_default();
-                    self.scroll = 0;
-                    self.draft = Editor::default();
+                    self.chat = self.background.remove(&name).unwrap_or_default();
                 }
                 return;
             }
             Update::Retire(name) => {
                 self.background.remove(&name);
                 if self.selected.as_ref() == Some(&name) {
-                    self.entries.clear();
-                    self.draft = Editor::default();
+                    self.chat = Chat::default();
                 }
                 return;
             }
@@ -245,8 +261,7 @@ impl Screen {
             }
             Update::Reset => {
                 self.setup = false;
-                self.entries.clear();
-                self.draft = Editor::default();
+                self.chat = Chat::default();
                 Entry::Notice("Chat removed. Exchange new invitations to start again.".into())
             }
             Update::Notice(text) => Entry::Notice(text),
@@ -271,7 +286,7 @@ impl Screen {
                 return;
             }
         };
-        Self::push(&mut self.entries, entry);
+        Self::push(&mut self.chat, entry);
     }
 
     /// ### Keep incoming text and retries in their own transcript
@@ -280,7 +295,7 @@ impl Screen {
     /// * `entry` - Incoming or outgoing line
     fn append(&mut self, name: String, entry: Entry) {
         let entries = if self.selected.as_ref() == Some(&name) {
-            &mut self.entries
+            &mut self.chat
         } else {
             self.background.entry(name).or_default()
         };
@@ -288,7 +303,14 @@ impl Screen {
     }
 
     /// ### Bound each session transcript to 160 entries
-    fn push(entries: &mut VecDeque<Entry>, entry: Entry) {
+    fn push(chat: &mut Chat, entry: Entry) {
+        if matches!(entry, Entry::Incoming(..)) {
+            chat.unread = chat.unread.saturating_add(1);
+        }
+        if chat.scroll > 0 {
+            chat.appended = (chat.appended + 1).min(160);
+        }
+        let entries = &mut chat.entries;
         if entries.len() == 160 {
             entries.pop_front();
         }
@@ -300,7 +322,13 @@ impl Screen {
     /// * `id` - Persistent local outbox number
     /// * `label` - Status shown beside that message
     fn status(&mut self, id: i64, label: &'static str) -> bool {
-        for entry in self.entries.iter_mut().rev().chain(self.background.values_mut().flatten()) {
+        for entry in self
+            .chat
+            .entries
+            .iter_mut()
+            .rev()
+            .chain(self.background.values_mut().flat_map(|chat| &mut chat.entries))
+        {
             if let Entry::Outgoing { number, state, .. } = entry
                 && *number == id
             {

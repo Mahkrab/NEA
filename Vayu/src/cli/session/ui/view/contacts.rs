@@ -11,13 +11,19 @@ impl Screen {
     /// * `frame` - Current terminal buffer
     /// * `body` - Space below the panel title
     pub(super) fn contacts(&mut self, frame: &mut Frame, body: Rect) {
-        let Some(Panel::Contacts { rows, index }) = &self.panel else { return };
+        let Some(Panel::Contacts { rows, index, matches, filter }) = &self.panel else { return };
         let count = usize::from(body.height - 3);
         let first = (*index + 1).saturating_sub(count);
+        let search = if filter.is_empty() { "Type to find a contact".into() } else { format!("Find: {filter}") };
+        label(frame, Rect::new(body.x, body.y - 1, body.width, 1), &search, GOLD);
         if rows.is_empty() {
             label(frame, row(body, 0), "No saved contacts yet", MUTED);
         }
-        for (i, contact) in rows.iter().enumerate().skip(first).take(count) {
+        if !rows.is_empty() && matches.is_empty() {
+            label(frame, row(body, 0), "No matching contacts", MUTED);
+        }
+        for (i, &source) in matches.iter().enumerate().skip(first).take(count) {
+            let contact = &rows[source];
             let area = row(body, (i - first) as u16);
             let (status, color) = if contact.changed {
                 ("Check key", ROSE)
@@ -30,19 +36,26 @@ impl Screen {
             } else {
                 ("Verified", MINT)
             };
-            let name = Line::from(super::super::display(&contact.name));
+            let name = super::super::display(&contact.name);
+            let chat = if contact.active { Some(&self.chat) } else { self.background.get(&name) };
+            let name = Line::from(match chat {
+                Some(c) if c.unread > 0 => format!("{} unread  {name}", c.unread),
+                Some(c) if !c.draft.text.is_empty() => format!("Draft  {name}"),
+                _ => name,
+            });
             frame.render_widget(
                 if i == *index { name.bg(RAISED).bold() } else { name },
                 Rect::new(area.x, area.y, area.width - 11, 1),
             );
             label(frame, Rect::new(area.right() - 10, area.y, 10, 1), status, color);
-            self.hits.push((area, Action::Choose(i)));
+            self.hits.push((area, Action::Choose(source)));
         }
-        let hint = match rows.get(*index) {
+        let hint = match matches.get(*index).map(|&i| &rows[i]) {
             Some(c) if c.active && !c.changed => "Enter  Return to chat",
             Some(c) if !c.changed && c.saved => "Enter  Open chat",
             Some(c) if !c.changed && c.invited => "Enter  Set up chat",
             Some(_) => "Enter  Use a fresh invitation",
+            None if !filter.is_empty() => "Backspace  Edit search",
             None => "Exchange invitations to begin.",
         };
         label(frame, row(body, body.height - 3), hint, MUTED);
@@ -85,11 +98,11 @@ impl Screen {
             lines.extend(wrap(digest, area.width));
         }
         let visible = usize::from(area.height - 1);
-        self.scroll = self.scroll.min(lines.len().saturating_sub(visible));
+        self.guide_scroll = self.guide_scroll.min(lines.len().saturating_sub(visible));
         if lines.len() > visible {
             label(frame, Rect::new(area.right() - 9, area.y, 9, 1), "↑↓ Scroll", GOLD);
         }
-        for (i, line) in lines.iter().skip(self.scroll).take(visible).enumerate() {
+        for (i, line) in lines.iter().skip(self.guide_scroll).take(visible).enumerate() {
             label(frame, row(area, 1 + i as u16), line, if i == 0 { color } else { MUTED });
         }
         if area.height > 10 {

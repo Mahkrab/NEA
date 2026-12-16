@@ -67,6 +67,32 @@ impl Editor {
         self.start = self.start.min(self.cursor);
     }
 
+    /// ### Move between words or erase the preceding word with Ctrl+W
+    ///
+    /// * `key` - Control-modified Left, Right or W
+    pub fn word(&mut self, key: KeyCode) {
+        let whitespace = |g: &str| g.chars().next().is_some_and(char::is_whitespace);
+        if key == KeyCode::Right {
+            let mut rest = self.text[self.cursor..].grapheme_indices(true).peekable();
+            while rest.next_if(|(_, g)| !whitespace(g)).is_some() {}
+            while rest.next_if(|(_, g)| whitespace(g)).is_some() {}
+            self.cursor += rest.peek().map_or(self.text.len() - self.cursor, |(i, _)| *i);
+        } else {
+            let end = self.cursor;
+            let mut before = self.text[..end].grapheme_indices(true).rev().peekable();
+            while let Some((i, _)) = before.next_if(|(_, g)| whitespace(g)) {
+                self.cursor = i;
+            }
+            while let Some((i, _)) = before.next_if(|(_, g)| !whitespace(g)) {
+                self.cursor = i;
+            }
+            if key == KeyCode::Char('w') {
+                self.text.drain(self.cursor..end);
+            }
+        }
+        self.start = self.start.min(self.cursor);
+    }
+
     /// ### Fit the cursor and preceding text into the composer
     ///
     /// * `width` - Available terminal columns including the cursor

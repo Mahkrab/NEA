@@ -83,6 +83,10 @@ impl Screen {
         }
         let action = match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Input::Paste(text) if matches!(self.panel, Some(Panel::Contacts { .. })) => {
+                self.filter_contacts(Some(text.trim()));
+                None
+            }
             Input::Paste(text) if self.panel.is_none() && !self.waiting => {
                 // A pasted block must never answer a second prompt or submit a command.
                 if text.len() > 128 * 1024 || self.editor().text.len() + text.len() > 128 * 1024 {
@@ -122,12 +126,36 @@ impl Screen {
         Ok(true)
     }
 
+    /// ### Keep search results tied to the original contact rows for clicks and Enter
+    ///
+    /// * `text` - Text to append, or None for Backspace
+    fn filter_contacts(&mut self, text: Option<&str>) {
+        let Some(Panel::Contacts { rows, matches, filter, index }) = &mut self.panel else { return };
+        if let Some(text) = text {
+            if filter.len() + text.len() > 256 || text.chars().any(char::is_control) {
+                self.feedback = Some("Search accepts one line up to 256 bytes".into());
+                return;
+            }
+            filter.push_str(text);
+        } else {
+            filter.pop();
+        }
+        self.feedback = None;
+        let query = filter.to_lowercase();
+        *matches = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, contact)| contact.name.to_lowercase().contains(&query).then_some(i))
+            .collect();
+        *index = 0;
+    }
+
     /// ### Move through the transcript or the open panel
     ///
     /// * `rows` - Positive values move towards older messages
     fn scroll_by(&mut self, rows: isize) -> Option<Action> {
         match &mut self.panel {
-            Some(Panel::Contacts { rows: contacts, index }) => {
+            Some(Panel::Contacts { matches: contacts, index, .. }) => {
                 *index = index
                     .saturating_add_signed(-rows.signum())
                     .min(contacts.len().saturating_sub(1));
@@ -135,9 +163,9 @@ impl Screen {
             Some(Panel::Actions(i)) => *i = i.saturating_add_signed(-rows.signum()).min(ACTIONS.len() - 1),
             Some(_) => self.panel_scroll = self.panel_scroll.saturating_add_signed(-rows),
             None if self.naming || matches!(self.question, Question::Invitation(_) | Question::Fingerprint { .. }) => {
-                self.scroll = self.scroll.saturating_add_signed(-rows);
+                self.guide_scroll = self.guide_scroll.saturating_add_signed(-rows);
             }
-            None => self.scroll = self.scroll.saturating_add_signed(rows),
+            None => self.chat.scroll = self.chat.scroll.saturating_add_signed(rows),
         }
         None
     }
@@ -149,6 +177,10 @@ impl Screen {
         use KeyCode::*;
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return match key.code {
+                Left | Right | Char('w') if self.panel.is_none() && !self.waiting => {
+                    self.editor().word(key.code);
+                    None
+                }
                 Char('q') => Some(Action::Quit),
                 Char('c') => Some(Action::Close),
                 Char('k') => Some(if self.panel.is_some() { Action::Close } else { Action::Menu }),
@@ -175,12 +207,18 @@ impl Screen {
             Tab => self.scroll_by(-1),
             Enter if key.kind == KeyEventKind::Press => match self.panel {
                 Some(Panel::Actions(i)) => Some(ACTIONS[i].0),
-                Some(Panel::Contacts { ref rows, index }) => {
-                    Some(if rows.is_empty() { Action::Add } else { Action::Choose(index) })
-                }
+                Some(Panel::Contacts { ref matches, index, .. }) => matches.get(index).copied().map(Action::Choose),
                 Some(_) => Some(Action::Close),
                 None => Some(Action::Submit),
             },
+            Char(c) if matches!(self.panel, Some(Panel::Contacts { .. })) => {
+                self.filter_contacts(Some(c.encode_utf8(&mut [0; 4])));
+                None
+            }
+            Backspace if matches!(self.panel, Some(Panel::Contacts { .. })) => {
+                self.filter_contacts(None);
+                None
+            }
             code if self.panel.is_none() && !self.waiting => {
                 self.feedback = None;
                 self.editor().edit(code);
@@ -206,7 +244,7 @@ impl Screen {
             return Ok(());
         }
         if action == Latest {
-            self.scroll = 0;
+            self.chat.scroll = 0;
             return Ok(());
         }
         if action == Close && self.panel.take().is_some() {
@@ -261,7 +299,7 @@ impl Screen {
                 String::new()
             }
             Close => {
-                self.scroll = 0;
+                self.chat.scroll = 0;
                 return Ok(());
             }
             Submit if self.naming => {
@@ -282,10 +320,6 @@ impl Screen {
             Contacts => "/contacts".into(),
             Switch(index) => {
                 let Some(name) = self.chats.get(index) else { return Ok(()) };
-                if !self.draft.text.is_empty() {
-                    self.feedback = Some("Send or clear your draft before switching chats".into());
-                    return Ok(());
-                }
                 format!("/open {name}")
             }
             Choose(index) => {
@@ -295,21 +329,17 @@ impl Screen {
                     return Ok(());
                 }
                 if !contact.changed && (contact.saved || contact.invited) {
-                    if !self.draft.text.is_empty() {
-                        self.feedback = Some("Send or clear your draft before switching chats".into());
-                        return Ok(());
-                    }
                     format!("/open {}", contact.name)
                 } else {
                     format!("/add {}", contact.name)
                 }
             }
-            Chat | Reset if !self.draft.text.is_empty() => {
+            Chat | Reset if !self.chat.draft.text.is_empty() => {
                 self.feedback = Some("Finish or clear your draft first".into());
                 return Ok(());
             }
             Add => {
-                self.scroll = 0;
+                self.guide_scroll = 0;
                 self.naming = true;
                 return Ok(());
             }
@@ -318,7 +348,7 @@ impl Screen {
             Retry => "/retry".into(),
             Reset => "/reset".into(),
             Submit => {
-                let line = &self.draft.text;
+                let line = &self.chat.draft.text;
                 if line.is_empty() {
                     return Ok(());
                 }
@@ -332,7 +362,10 @@ impl Screen {
             _ => return Ok(()),
         };
         self.waiting = true;
-        self.scroll = 0;
+        self.guide_scroll = 0;
+        if self.submitted && (!line.starts_with('/') || line.starts_with("/send ")) {
+            self.chat.scroll = 0;
+        }
         let _ = events.send(Event::Input(Ok(Some(line))));
         Ok(())
     }

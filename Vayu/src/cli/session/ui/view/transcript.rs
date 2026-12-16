@@ -61,18 +61,28 @@ impl Screen {
     /// * `area` - Space above the composer
     pub(super) fn transcript(&mut self, frame: &mut Frame, area: Rect) {
         let height = usize::from(area.height);
+        // Keep the same text in view while new messages arrive above the composer.
+        let appended = std::mem::take(&mut self.chat.appended);
+        if self.chat.scroll > 0 {
+            for entry in self.chat.entries.iter().rev().take(appended) {
+                self.chat.scroll += entry.lines(area.width).len() + 1;
+            }
+        }
         let mut rows = Vec::new();
-        for entry in self.entries.iter().rev() {
+        for entry in self.chat.entries.iter().rev() {
             if !rows.is_empty() {
                 rows.push(Line::default());
             }
             rows.extend(entry.lines(area.width).into_iter().rev());
-            if rows.len() >= height + self.scroll {
+            if rows.len() >= height + self.chat.scroll {
                 break;
             }
         }
-        self.scroll = self.scroll.min(rows.len().saturating_sub(height));
-        for (i, line) in rows.into_iter().skip(self.scroll).take(height).enumerate() {
+        self.chat.scroll = self.chat.scroll.min(rows.len().saturating_sub(height));
+        if self.chat.scroll == 0 {
+            self.chat.unread = 0;
+        }
+        for (i, line) in rows.into_iter().skip(self.chat.scroll).take(height).enumerate() {
             frame.render_widget(line, row(area, area.height - 1 - i as u16));
         }
     }

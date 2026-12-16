@@ -242,7 +242,7 @@ fn contacts_preserve_the_open_chat_and_draft() {
     let mut holmes = Client::open(&holmes_path, &port);
     let (mut watson, _) = resume::reopen(&watson_path, &port);
     bell.wait("To Watson");
-    bell.keys("Only for Watson");
+    bell.keys("Only for Watson\x1b[1;5D");
     bell.wait("Only for Watson");
     bell.verify("Holmes", holmes.share());
     bell.wait("Still chatting with Watson.");
@@ -252,7 +252,18 @@ fn contacts_preserve_the_open_chat_and_draft() {
     bell.wait("Navigate");
     // Click Holmes, the first alphabetical entry on an 80 × 24 screen.
     bell.keys("\x1b[<0;6;6M\x1b[<0;6;6m");
-    bell.wait("Send or clear your draft");
+    assert!(!bell.wait("To Holmes").contains("Only for Watson"));
+    bell.keys("Holmes draft");
+    bell.wait("Holmes draft");
+    bell.keys("\x0c");
+    bell.wait("Type to find");
+    bell.keys("zz");
+    bell.wait("No matching contacts");
+    bell.keys("\x7f\x7f\x1b[200~WAT\x1b[201~");
+    bell.wait("Find: WAT");
+    bell.keys("\r");
+    bell.wait("To Watson");
+    bell.wait("Only for Watson");
     bell.keys("\x0e");
     bell.wait("Contact name");
     bell.keys("Hudson\r");
@@ -260,9 +271,16 @@ fn contacts_preserve_the_open_chat_and_draft() {
     bell.keys("\x1b");
     bell.wait("Cancelled.");
     assert!(bell.wait("Only for Watson").contains("To Watson"));
-    bell.keys("\r");
-    watson.until("Bell: Only for Watson");
+    // Ctrl+Left parked the cursor before Watson, even across the switch.
+    bell.keys("Dr \x1b[1;5C");
+    bell.wait("Only for Dr Watson");
+    bell.keys("\x17Watson!\r");
+    watson.until("Bell: Only for Dr Watson!");
+
     bell.wait("Confirmed");
+    bell.keys("/open Holmes\r");
+    bell.wait("To Holmes");
+    assert!(!bell.wait("Holmes draft").contains("/open"));
     bell.keys("\x11");
     bell.closed(true);
 
@@ -337,12 +355,16 @@ fn three_clients_switch_without_mixing_messages() {
     bell.wait("Conversation with Holmes ready.");
     holmes.keys("From Holmes\r");
     holmes.wait("Confirmed");
+    bell.wait("Contacts 1");
     bell.keys("\x0c");
+    bell.wait("1 unread  Holmes");
     bell.wait("Enter  Open chat");
     bell.wait("Navigate");
     bell.keys("\x1b[<0;6;6M\x1b[<0;6;6m");
     bell.wait("To Holmes");
-    assert!(!bell.wait("From Holmes").contains("Queued for Watson"));
+    let screen = bell.wait("From Holmes");
+    assert!(!screen.contains("Queued for Watson"));
+    assert!(!screen.contains("Contacts 1"));
     let (mut watson, _) = resume::reopen(&watson_path, &port);
     watson.until("Bell: Queued for Watson");
     watson.line("From Watson");
@@ -379,4 +401,67 @@ fn three_clients_switch_without_mixing_messages() {
     bell.keys("Still connected\r");
     holmes.wait("Still connected");
     bell.wait("Confirmed");
+}
+
+/// ### A background arrival must not move a chat that was left partway up the transcript
+#[test]
+fn switching_restores_the_reading_position_until_latest() -> vayu::Result<()> {
+    use vayu::{invitation::Invitation, profile::Profile};
+
+    let root = tempfile::tempdir()?;
+    let bell_path = root.path().join("bell");
+    let watson_path = root.path().join("watson");
+    {
+        let (mut bell, _) = resume::saved_chat(&bell_path, &watson_path)?;
+        let mut holmes = Profile::create(&root.path().join("holmes"), PASSPHRASE)?;
+        let invitation = Invitation::parse(&Invitation::share(&mut holmes)?)?;
+        bell.verify_invitation("Holmes", &invitation)?;
+        holmes.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
+        holmes.join("Bell", &bell.invite("Holmes", invitation.key_package())?)?;
+        bell.select_conversation("Watson")?;
+    }
+    let (_server, port) = relay();
+    let mut bell = Client::open(&bell_path, &port);
+    let (mut watson, _) = resume::reopen(&watson_path, &port);
+    bell.wait("To Watson");
+    for i in 1..=9 {
+        watson.line(&format!("History {i}"));
+        bell.wait(&format!("History {i}"));
+    }
+    bell.keys("\x1b[5~");
+    bell.wait("Latest");
+    let anchor = bell
+        .parser
+        .screen()
+        .contents()
+        .lines()
+        .filter(|line| line.contains("History"))
+        .collect::<Vec<_>>()
+        .join("|");
+    assert!(anchor.contains("History 7"));
+    bell.keys("\x0c");
+    bell.wait("Navigate");
+    bell.keys("\r");
+    bell.wait("To Holmes");
+    watson.line(&"Long reply ".repeat(25));
+    bell.wait("Contacts 1");
+    bell.keys("\x0c");
+    bell.wait("1 unread  Watson");
+    bell.keys("wat\r");
+    bell.wait("To Watson");
+    let screen = bell.wait("1 new");
+    assert_eq!(
+        anchor,
+        screen
+            .lines()
+            .filter(|line| line.contains("History"))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    bell.keys("\x1b");
+    bell.wait("Long reply");
+    bell.keys("\x0c");
+    let contacts = bell.wait("Navigate");
+    assert!(!contacts.contains("unread"));
+    Ok(())
 }

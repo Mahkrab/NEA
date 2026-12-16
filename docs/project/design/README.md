@@ -180,13 +180,15 @@ I took the idea of keeping shortcuts next to the actions from looking at [termin
 
 I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries per chat in memory for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
 
-I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. I can click a saved chat in the sidebar or select it with the arrow keys and Enter in Contacts. In the line interface I use `/open Watson`. If I've verified someone but haven't started a chat, I can use their invitation until I close Vayu. After that I need a fresh one.
+I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. I can click a saved chat in the sidebar. In Contacts I can type part of a name, then use the arrow keys and Enter. I keep each result linked to its original contact so a click still opens the right chat after filtering. In the line interface I use `/open Watson`. If I've verified someone but haven't started a chat, I can use their invitation until I close Vayu. After that I need a fresh one.
 
 I use a separate input box for the name, invitation and fingerprint so I can press Esc without losing my message. If the key has changed, I keep the warning even if I cancel. I need to check the new fingerprint through a trusted channel before I can send anything to that contact again.
 
 I give each [conversation](/Vayu/src/profile/conversations.rs) its own MLS group. The open chat tells me where to send my next message. When a message arrives, I use its group identifier to find the right conversation. I check the contact's key and let OpenMLS authenticate the message before I put it in that chat or send a receipt.
 
-For example, Watson can reply while I'm talking to Holmes. I can read Watson's reply when I switch back. For now I have to send or clear a draft before switching so I can't accidentally send it to the wrong person.
+If I switch to Holmes halfway through writing to Watson, the [draft and cursor](/Vayu/src/cli/session/ui/editor.rs) stay with Watson. I keep them in memory alongside the messages, scroll position and unread count for that chat. Closing Vayu clears them. I also clear them if I reset the chat or replace the contact's key.
+
+If I'm reading older messages, a new reply might take up several lines. I count those lines when I next draw the chat so I can keep my place. I clear the unread count when I reach the latest message. That count stays on my device. The sender's receipt only tells them that my client accepted their message.
 
 ### Reopening a conversation
 

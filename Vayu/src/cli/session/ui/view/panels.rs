@@ -7,10 +7,12 @@ use super::{
 
 const HELP: &[&str] = &[
     "GETTING STARTED",
-    "Ctrl+L lists saved contacts. Click a chat or use arrows and Enter to switch. Ready means you can start a chat with Ctrl+G.",
+    "Ctrl+L opens Contacts. Type to search by name. Click a chat or use arrows and Enter to switch. Ready means you can start a chat with Ctrl+G.",
     "Both people share an invite (Ctrl+S), then add each other (Ctrl+N). Check the full fingerprint through a separate trusted channel. One person starts the chat (Ctrl+G) while both are connected.",
     "",
     "MESSAGES",
+    "Drafts stay with their chats until you quit. Ctrl+Left or Ctrl+Right moves by word. Ctrl+W deletes the previous word. Home and End jump to either end.",
+    "Unread counts are local. Esc returns to the latest message when scrolled up.",
     "Enter sends. Use /send to start a message with a slash. Click the draft to move the cursor. Scroll with the wheel or Page Up and Page Down.",
     "",
     "DELIVERY",

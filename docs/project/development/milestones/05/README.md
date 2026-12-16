@@ -46,3 +46,13 @@ I [upgraded a version 4 profile](/Vayu/tests/unit/route.rs) with a message waiti
 In my [three-client test](/Vayu/tests/terminal/screen.rs) Watson came back online while I was talking to Holmes. When I switched back to Watson I saw his reply and the confirmation beside my original message. I also [restarted Bell](/Vayu/tests/terminal/resume.rs) with Holmes selected and a message waiting for Watson. The retry went to Watson and my next message went to Holmes.
 
 I still have to send or clear my draft before I switch. Next I'll keep a separate draft and scroll position for each chat and show which chats have unread messages.
+
+## Phase 4: keeping my place
+
+I used to have to finish a message before I could look at another chat. Now I can leave a draft in each one. I can also press `Ctrl+L` and type part of a name to find someone. I made the recipient stand out just above the message I'm editing.
+
+In my [terminal test](/Vayu/tests/terminal/screen.rs) I typed “Only for Watson” and used `Ctrl+Left` to move back a word. I switched to Holmes, started a different draft and searched for “WAT”. When I got back I typed “Dr ” and it went straight in front of Watson. I used `Ctrl+Right` and `Ctrl+W` to replace the last word. Watson received “Only for Dr Watson!” and Holmes's draft was still there.
+
+I also scrolled back through nine messages from Watson and switched to Holmes. Watson sent a long reply. When I switched back I could still see the same lines, with one new message waiting below. I pressed Esc to see it and the unread count cleared.
+
+Next I'll try these tasks with someone who hasn't used Vayu before and see where they need help.

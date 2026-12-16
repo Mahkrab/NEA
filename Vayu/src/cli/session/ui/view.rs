@@ -58,7 +58,9 @@ impl Screen {
         let route = if self.tor { "● Tor connected" } else { "● Local relay" };
         label(frame, Rect::new(width - 18, 0, 18, 1), route, MINT);
         if self.panel.is_none() && !self.naming && matches!(self.question, Question::Message) {
-            self.button(frame, Rect::new(width - 31, 0, 12, 1), "Contacts", Action::Contacts, false);
+            let unread: usize = self.background.values().map(|chat| chat.unread).sum();
+            let title = if unread == 0 { "Contacts".into() } else { format!("Contacts {}", unread.min(999)) };
+            self.button(frame, Rect::new(width - 31, 0, 12, 1), &title, Action::Contacts, unread > 0);
         }
         if self.panel.is_some() {
             let footer = row(area, height - 1);
@@ -80,7 +82,7 @@ impl Screen {
         let feed = Rect::new(chat.x, 4, chat.width, height - 9);
         if self.naming || matches!(self.question, Question::Invitation(_) | Question::Fingerprint { .. }) {
             self.guide(frame, feed);
-        } else if self.selected.is_none() && self.entries.is_empty() && !self.waiting && height >= 18 {
+        } else if self.selected.is_none() && self.chat.entries.is_empty() && !self.waiting && height >= 18 {
             self.welcome(frame, feed);
         } else {
             self.transcript(frame, feed);
@@ -103,8 +105,14 @@ impl Screen {
                     self.button(frame, Rect::new(x, height - 1, w, 1), name, action, false);
                 }
             }
-            if self.scroll > 0 && width >= 60 && !self.naming && matches!(self.question, Question::Message) {
-                self.button(frame, Rect::new(width - 15, height - 1, 15, 1), " ↓ Latest ", Action::Latest, true);
+            if self.chat.scroll > 0 && !self.naming && matches!(self.question, Question::Message) {
+                let latest = if self.chat.unread > 0 {
+                    format!(" ↓ {} new ", self.chat.unread)
+                } else {
+                    " ↓ Latest ".into()
+                };
+                let y = if width >= 60 { height - 1 } else { height - 2 };
+                self.button(frame, Rect::new(width - 16, y, 15, 1), &latest, Action::Latest, true);
             }
         }
     }
@@ -131,7 +139,12 @@ impl Screen {
             let name = super::display(name);
             if name != current {
                 let area = row(inner, offset);
-                label(frame, area, &format!("   {name}"), INK);
+                let (title, color) = match self.background.get(&name) {
+                    Some(chat) if chat.unread > 0 => (format!(" {}  {name}", chat.unread), GOLD),
+                    Some(chat) if !chat.draft.text.is_empty() => (format!(" ✎ {name}"), LILAC),
+                    _ => (format!("   {name}"), INK),
+                };
+                label(frame, area, &title, color);
                 self.hits.push((area, Action::Switch(index)));
                 offset += 1;
             }
@@ -180,7 +193,11 @@ impl Screen {
         };
         let prompt = self.naming || !matches!(self.question, Question::Message);
         let heading = Rect::new(area.x, area.y, if prompt { area.width - 10 } else { area.width }, 1);
-        label(frame, heading, &title, LILAC);
+        if !prompt && self.selected.is_some() {
+            frame.render_widget(Line::from(title).fg(MINT).bold(), heading);
+        } else {
+            label(frame, heading, &title, LILAC);
+        }
         if prompt {
             self.button(frame, Rect::new(area.right() - 10, area.y, 10, 1), "Esc Cancel", Action::Close, false);
         }
