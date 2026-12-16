@@ -34,6 +34,7 @@ pub(super) enum Action {
     Latest,
     Contacts,
     Choose(usize),
+    Switch(usize),
 }
 
 /// ### Menu order and shortcuts shared with the sidebar
@@ -279,13 +280,29 @@ impl Screen {
                 return Ok(());
             }
             Contacts => "/contacts".into(),
+            Switch(index) => {
+                let Some(name) = self.chats.get(index) else { return Ok(()) };
+                if !self.draft.text.is_empty() {
+                    self.feedback = Some("Send or clear your draft before switching chats".into());
+                    return Ok(());
+                }
+                format!("/open {name}")
+            }
             Choose(index) => {
                 let Some(Panel::Contacts { rows, .. }) = previous else { return Ok(()) };
                 let Some(contact) = rows.get(index) else { return Ok(()) };
                 if contact.active && !contact.changed {
                     return Ok(());
                 }
-                format!("/add {}", contact.name)
+                if !contact.changed && (contact.saved || contact.invited) {
+                    if !self.draft.text.is_empty() {
+                        self.feedback = Some("Send or clear your draft before switching chats".into());
+                        return Ok(());
+                    }
+                    format!("/open {}", contact.name)
+                } else {
+                    format!("/add {}", contact.name)
+                }
             }
             Chat | Reset if !self.draft.text.is_empty() => {
                 self.feedback = Some("Finish or clear your draft first".into());

@@ -221,6 +221,18 @@ where
     /// * [`Error::WelcomeConversationMismatch`] if the members, sender or cipher suite differ
     /// * [`Error::OpenMls`] if decoding, staging, inspecting or storing the Welcome's group fails
     pub(super) fn join(&mut self, welcome: &[u8], expected_key: &[u8]) -> Result<()> {
+        self.join_matching(welcome, |key| (key == expected_key).then_some(()).ok_or(Error::WelcomeConversationMismatch))
+    }
+
+    /// ### Resolve the verified sender before committing a staged Welcome
+    ///
+    /// * `welcome` - Incoming MLS Welcome
+    /// * `identify` - Match the authenticated sender against expected contact pins
+    ///
+    /// #### Errors
+    ///
+    /// * See [`Self::join`]. A failed match must roll back key package consumption.
+    pub(super) fn join_matching<T>(&mut self, welcome: &[u8], identify: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
         if self.group.is_some() {
             return Err(Error::ConversationAlreadyExists);
         }
@@ -239,21 +251,22 @@ where
             || staged.members().count() != 2
             || !own_key_matches
             || staged.welcome_sender_index() == staged.own_leaf_index()
-            || staged
-                .welcome_sender()
-                .map_err(|error| Error::openmls("read the MLS Welcome sender", error))?
-                .signature_key()
-                .as_slice()
-                != expected_key
         {
             return Err(Error::WelcomeConversationMismatch);
         }
+        let sender = identify(
+            staged
+                .welcome_sender()
+                .map_err(|error| Error::openmls("read the MLS Welcome sender", error))?
+                .signature_key()
+                .as_slice(),
+        )?;
         self.group = Some(
             staged
                 .into_group(&self.provider)
                 .map_err(|error| Error::openmls("accept the MLS Welcome", error))?,
         );
-        Ok(())
+        Ok(sender)
     }
 
     /// ### Encrypt text for the active conversation

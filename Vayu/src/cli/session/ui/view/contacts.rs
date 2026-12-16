@@ -23,6 +23,10 @@ impl Screen {
                 ("Check key", ROSE)
             } else if contact.active {
                 ("Open chat", MINT)
+            } else if contact.saved {
+                ("Chat", MINT)
+            } else if contact.invited {
+                ("Ready", MINT)
             } else {
                 ("Verified", MINT)
             };
@@ -36,6 +40,8 @@ impl Screen {
         }
         let hint = match rows.get(*index) {
             Some(c) if c.active && !c.changed => "Enter  Return to chat",
+            Some(c) if !c.changed && c.saved => "Enter  Open chat",
+            Some(c) if !c.changed && c.invited => "Enter  Set up chat",
             Some(_) => "Enter  Use a fresh invitation",
             None => "Exchange invitations to begin.",
         };

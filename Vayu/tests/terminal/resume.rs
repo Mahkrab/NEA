@@ -275,3 +275,38 @@ fn sender_recovers_confirmation_after_missing_the_reply() {
     bell.line("/retry");
     bell.until("No messages awaiting confirmation.");
 }
+
+/// ### Retry the background chat on login without redirecting the next send
+#[test]
+fn background_retry_keeps_the_last_chat_selected() -> vayu::Result<()> {
+    let root = tempfile::tempdir()?;
+    let bell_path = root.path().join("bell");
+    let holmes_path = root.path().join("holmes");
+    let watson_path = root.path().join("watson");
+    {
+        let (mut bell, watson) = saved_chat(&bell_path, &watson_path)?;
+        bell.prepare_message("Watson", watson.mailbox_address(), "Retry for Watson")?;
+        let mut holmes = Profile::create(&holmes_path, PASSPHRASE)?;
+        let invitation = Invitation::parse(&Invitation::share(&mut holmes)?)?;
+        bell.verify_invitation("Holmes", &invitation)?;
+        holmes.verify_invitation("Bell", &Invitation::parse(&Invitation::share(&mut bell)?)?)?;
+        holmes.join("Bell", &bell.invite("Holmes", invitation.key_package())?)?;
+    }
+    let (_server, port) = relay();
+    let (mut watson, _) = reopen(&watson_path, &port);
+    let (mut holmes, _) = reopen(&holmes_path, &port);
+    let (mut bell, startup) = reopen(&bell_path, &port);
+    assert!(startup.contains("Resumed conversation with Holmes."));
+    watson.until("Bell: Retry for Watson");
+    bell.until("Message #1: recipient confirmed receipt.");
+    bell.line("New message for Holmes");
+    holmes.until("Bell: New message for Holmes");
+    bell.until("Message #2: recipient confirmed receipt.");
+    bell.line("/quit");
+    bell.exit(true);
+    let mut bell = Profile::open(&bell_path, PASSPHRASE)?;
+    assert_eq!(bell.conversation_contact()?.as_deref(), Some("Holmes"));
+    bell.select_conversation("Watson")?;
+    assert!(bell.pending_messages(bell.contact_mailbox("Watson")?.unwrap())?.is_empty());
+    Ok(())
+}

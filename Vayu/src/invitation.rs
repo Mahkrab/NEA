@@ -24,6 +24,7 @@ const LEGACY_ROUTE_BYTES: usize = 8;
 ///
 /// The package is bound to the included MLS identity. Validation does not
 /// confirm the owner's identity or whether the mailbox is online.
+#[derive(Clone)]
 pub struct Invitation {
     public_key: [u8; 32],
     mailbox: MailboxAddress,

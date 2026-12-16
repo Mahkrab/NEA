@@ -91,7 +91,7 @@ Each client uses a default profile directory unless I choose another with `--pro
 
 The protected profile uses OpenMLS's SQLite provider with SQLCipher. I keep the relay choice in the same encrypted database. Each profile remembers its own choice. Bell and Watson still need to use the same relay to reach each other. The relay keeps its queue in memory. Restarting it clears the queue and any signed receipts it has kept for senders.
 
-The encrypted database holds the mailbox key pair. Vayu upgrades older profiles (versions 1–3) to version 4 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). Older profiles didn't record which relay they used, so I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
+The encrypted database holds the mailbox key pair. Vayu upgrades older profiles (versions 1–4) to version 5 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). I keep the saved relay choice from version 4. For earlier versions I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
@@ -178,21 +178,23 @@ I took the idea of keeping shortcuts next to the actions from looking at [termin
  Ctrl+K Actions   Ctrl+P Help   Ctrl+Q Quit
 ```
 
-I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries on screen and in scrollback for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
+I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries per chat in memory for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
 
-I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. Selecting the open chat takes me back to my draft. For another contact I ask for a fresh invitation because the saved fingerprint alone can't start a new conversation.
+I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. I can click a saved chat in the sidebar or select it with the arrow keys and Enter in Contacts. In the line interface I use `/open Watson`. If I've verified someone but haven't started a chat, I can use their invitation until I close Vayu. After that I need a fresh one.
 
 I use a separate input box for the name, invitation and fingerprint so I can press Esc without losing my message. If the key has changed, I keep the warning even if I cancel. I need to check the new fingerprint through a trusted channel before I can send anything to that contact again.
 
-I still have one conversation per profile. To support switching, I'll give each chat its own MLS group. If Holmes writes to me while I'm typing to Watson, I want his chat to show an unread message and my draft to stay with Watson.
+I give each [conversation](/Vayu/src/profile/conversations.rs) its own MLS group. The open chat tells me where to send my next message. When a message arrives, I use its group identifier to find the right conversation. I check the contact's key and let OpenMLS authenticate the message before I put it in that chat or send a receipt.
+
+For example, Watson can reply while I'm talking to Holmes. I can read Watson's reply when I switch back. For now I have to send or clear a draft before switching so I can't accidentally send it to the wrong person.
 
 ### Reopening a conversation
 
-When I reopen Watson's profile, Vayu proves ownership of his mailbox to the relay again. It then looks up the contact attached to his saved conversation. If Bell's key is still verified and his mailbox address is available, I see `Resumed conversation with Bell.` and can type my reply straight away.
+When I reopen Watson's profile, Vayu proves ownership of his mailbox to the relay again. It then reopens the last chat he selected. If Bell's key is still verified and his mailbox address is available, I see `Resumed conversation with Bell.` and can type my reply straight away.
 
 I only need the single-use key package to start a conversation. Once both clients have joined, their profiles hold the MLS state they need to continue. If Bell sent a message while Watson was offline, it appears in the terminal automatically. Bell can already have closed Vayu by then.
 
-If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes the local conversation, its pending messages and its record of received identifiers. I keep the verified contacts.
+If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes only the selected local conversation, its pending messages and its record of received identifiers. I keep the verified contacts.
 
 ### Contact invitation and local message envelope
 
@@ -215,7 +217,7 @@ The relay checks the length and header before allocating space for the payload. 
 
 ### Setting up a conversation
 
-The current client supports one conversation per profile. The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the Welcome against the selected, verified contact. Each client decides which contact to trust.
+The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the sender against the contacts awaiting setup. I reject a Welcome if I can’t match it to exactly one verified contact. Each client decides which contact to trust.
 
 ```mermaid
 sequenceDiagram
@@ -318,7 +320,7 @@ Bell's client uses Watson's address and the original login challenge to check th
 
 ### Retrying a message
 
-If Bell loses his connection, I want him to be able to reopen Vayu without having to guess which messages to type again. I save up to 64 unconfirmed messages in his encrypted profile. I store the original encrypted bytes and the updated MLS state together so I can retry without encrypting the text a second time. Vayu retries them in order when the verified chat reopens. I can also use `/retry` while it's open.
+If Bell loses his connection, I want him to be able to reopen Vayu without having to guess which messages to type again. I save up to 64 unconfirmed messages in his encrypted profile. I store the original encrypted bytes and the updated MLS state together so I can retry without encrypting the text a second time. On login Vayu retries them in order within each verified chat, including chats in the background. I can also use `/retry` while it's open.
 
 There are two places a receipt can go missing.
 

@@ -9,7 +9,7 @@ mod view;
 use std::{
     io, thread,
     time::Duration,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::mpsc::{self, SyncSender},
 };
 
@@ -138,6 +138,7 @@ enum Panel {
 struct Screen {
     tor: bool,
     selected: Option<String>,
+    chats: Vec<String>,
     question: Question,
     manual: bool,
     naming: bool,
@@ -147,6 +148,7 @@ struct Screen {
     waiting: bool,
     submitted: bool,
     entries: VecDeque<Entry>,
+    background: HashMap<String, VecDeque<Entry>>,
     panel: Option<Panel>,
     scroll: usize,
     panel_scroll: usize,
@@ -162,6 +164,7 @@ impl Screen {
         Self {
             tor,
             selected: None,
+            chats: Vec::new(),
             question: Question::Message,
             manual: false,
             naming: false,
@@ -171,6 +174,7 @@ impl Screen {
             waiting: true,
             submitted: false,
             entries: VecDeque::new(),
+            background: HashMap::new(),
             panel: None,
             scroll: 0,
             panel_scroll: 0,
@@ -199,17 +203,36 @@ impl Screen {
                 self.selected = selected;
                 return;
             }
+            Update::Chats(chats) => {
+                self.chats = chats;
+                return;
+            }
             Update::Contacts(rows) => {
                 self.open(Panel::Contacts { rows, index: 0 });
                 return;
             }
+            Update::Focus(name) => {
+                if self.selected.as_ref() != Some(&name) {
+                    let previous = std::mem::take(&mut self.entries);
+                    if let Some(old) = self.selected.replace(name.clone()) {
+                        self.background.insert(old, previous);
+                    }
+                    self.entries = self.background.remove(&name).unwrap_or_default();
+                    self.scroll = 0;
+                    self.draft = Editor::default();
+                }
+                return;
+            }
+            Update::Retire(name) => {
+                self.background.remove(&name);
+                if self.selected.as_ref() == Some(&name) {
+                    self.entries.clear();
+                    self.draft = Editor::default();
+                }
+                return;
+            }
             Update::Setup(start) => {
                 self.setup = start;
-                if start {
-                    // A new conversation must never inherit another recipient's draft.
-                    self.draft = Editor::default();
-                    self.entries.clear();
-                }
                 return;
             }
             Update::Help => {
@@ -228,14 +251,15 @@ impl Screen {
             }
             Update::Notice(text) => Entry::Notice(text),
             Update::Error(text) => Entry::Error(text),
-            Update::Received(name, text) => Entry::Incoming(name, text),
-            Update::Confirmed(number) => {
-                if self.status(number, "Confirmed") {
-                    return;
-                }
-                Entry::Notice("Message confirmed by the recipient's device.".into())
+            Update::Received(name, text) => {
+                self.append(name.clone(), Entry::Incoming(name, text));
+                return;
             }
-            Update::Submitted(number, text, status) => {
+            Update::Confirmed(number) => {
+                self.status(number, "Confirmed");
+                return;
+            }
+            Update::Submitted(name, number, text, status) => {
                 let state = match status {
                     Submission::Queued => "Queued",
                     Submission::Forwarded => "Awaiting receipt",
@@ -243,14 +267,32 @@ impl Screen {
                 if self.status(number, state) {
                     return;
                 }
-                Entry::Outgoing { number, text, state }
+                self.append(name, Entry::Outgoing { number, text, state });
+                return;
             }
         };
-        // Bound the scrollback. Only the protected outbox can authorise a retry.
-        if self.entries.len() == 160 {
-            self.entries.pop_front();
+        Self::push(&mut self.entries, entry);
+    }
+
+    /// ### Keep incoming text and retries in their own transcript
+    ///
+    /// * `name` - Authenticated owner of the message
+    /// * `entry` - Incoming or outgoing line
+    fn append(&mut self, name: String, entry: Entry) {
+        let entries = if self.selected.as_ref() == Some(&name) {
+            &mut self.entries
+        } else {
+            self.background.entry(name).or_default()
+        };
+        Self::push(entries, entry);
+    }
+
+    /// ### Bound each session transcript to 160 entries
+    fn push(entries: &mut VecDeque<Entry>, entry: Entry) {
+        if entries.len() == 160 {
+            entries.pop_front();
         }
-        self.entries.push_back(entry);
+        entries.push_back(entry);
     }
 
     /// ### Match a receipt or retry to its original message
@@ -258,7 +300,7 @@ impl Screen {
     /// * `id` - Persistent local outbox number
     /// * `label` - Status shown beside that message
     fn status(&mut self, id: i64, label: &'static str) -> bool {
-        for entry in self.entries.iter_mut().rev() {
+        for entry in self.entries.iter_mut().rev().chain(self.background.values_mut().flatten()) {
             if let Entry::Outgoing { number, state, .. } = entry
                 && *number == id
             {

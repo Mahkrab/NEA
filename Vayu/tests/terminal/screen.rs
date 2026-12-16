@@ -247,12 +247,16 @@ fn contacts_preserve_the_open_chat_and_draft() {
     bell.verify("Holmes", holmes.share());
     bell.wait("Still chatting with Watson.");
     bell.keys("\x0c");
-    bell.wait("Verified");
+    bell.wait("Ready");
     bell.wait("Open chat");
     bell.wait("Navigate");
     // Click Holmes, the first alphabetical entry on an 80 × 24 screen.
     bell.keys("\x1b[<0;6;6M\x1b[<0;6;6m");
-    bell.wait("Paste invitation from Holmes");
+    bell.wait("Send or clear your draft");
+    bell.keys("\x0e");
+    bell.wait("Contact name");
+    bell.keys("Hudson\r");
+    bell.wait("Paste invitation from Hudson");
     bell.keys("\x1b");
     bell.wait("Cancelled.");
     assert!(bell.wait("Only for Watson").contains("To Watson"));
@@ -309,4 +313,70 @@ fn contacts_flag_a_cancelled_key_change() {
     bell.wait("Paste invitation from Wat");
     bell.keys("\x11");
     bell.closed(true);
+}
+
+/// ### A second Welcome, messages and a receipt arrive while another conversation is open
+#[test]
+fn three_clients_switch_without_mixing_messages() {
+    let root = tempfile::tempdir().unwrap();
+    let bell_path = root.path().join("bell");
+    let watson_path = root.path().join("watson");
+    let holmes_path = root.path().join("holmes");
+    drop(resume::saved_chat(&bell_path, &watson_path).unwrap());
+    drop(vayu::profile::Profile::create(&holmes_path, PASSPHRASE).unwrap());
+    let (_server, port) = relay();
+    let mut bell = Client::open(&bell_path, &port);
+    let mut holmes = Client::open(&holmes_path, &port);
+    bell.wait("To Watson");
+    bell.keys("Queued for Watson\r");
+    bell.wait("Queued");
+    let details = bell.share();
+    bell.verify("Holmes", holmes.share());
+    holmes.verify("Bell", details);
+    holmes.keys("\x07");
+    bell.wait("Conversation with Holmes ready.");
+    holmes.keys("From Holmes\r");
+    holmes.wait("Confirmed");
+    bell.keys("\x0c");
+    bell.wait("Enter  Open chat");
+    bell.wait("Navigate");
+    bell.keys("\x1b[<0;6;6M\x1b[<0;6;6m");
+    bell.wait("To Holmes");
+    assert!(!bell.wait("From Holmes").contains("Queued for Watson"));
+    let (mut watson, _) = resume::reopen(&watson_path, &port);
+    watson.until("Bell: Queued for Watson");
+    watson.line("From Watson");
+    watson.until("confirmed receipt");
+    bell.keys("For Holmes only\r");
+    holmes.wait("For Holmes only");
+    let screen = bell.wait("Confirmed");
+    assert!(!screen.contains("From Watson"));
+    bell.keys("\x0c");
+    bell.wait("Navigate");
+    bell.keys("\x1b[B\r");
+    bell.wait("To Watson");
+    let screen = bell.wait("From Watson");
+    assert!(screen.contains("Confirmed"));
+    assert!(!screen.contains("From Holmes"));
+    bell.keys("\x11");
+    bell.closed(true);
+    let mut bell = Client::open(&bell_path, &port);
+    bell.wait("To Watson");
+    bell.keys("/open Holmes\r");
+    assert!(!bell.wait("To Holmes").contains("Start a private chat"));
+    bell.terminal
+        .master
+        .resize(PtySize { rows: 28, cols: 110, ..PtySize::default() })
+        .unwrap();
+    bell.parser.set_size(28.try_into().unwrap(), 110.try_into().unwrap());
+    bell.wait("QUICK ACTIONS");
+    bell.wait("Watson");
+    // The other saved chat sits immediately below the selected name.
+    bell.keys("\x1b[<0;7;6M\x1b[<0;7;6m");
+    bell.wait("To Watson");
+    bell.keys("\x1b[<0;7;6M\x1b[<0;7;6m");
+    bell.wait("To Holmes");
+    bell.keys("Still connected\r");
+    holmes.wait("Still connected");
+    bell.wait("Confirmed");
 }

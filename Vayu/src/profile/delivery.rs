@@ -6,7 +6,7 @@ use crate::{
     Error, Result,
     relay::{MessageId, Confirmation, MAILBOX_LIMIT, MAX_PAYLOAD_BYTES},
 };
-use super::{Profile, contacts, load_client, MailboxAddress, require_trusted_conversation};
+use super::{Profile, conversations, contacts, load_client, MailboxAddress, require_trusted_conversation};
 
 /// ### One committed MLS message awaiting a signed confirmation
 ///
@@ -85,8 +85,8 @@ impl Profile {
             }
             let id = MessageId::from_ciphertext(&ciphertext);
             db.execute(
-                "INSERT INTO outbox(recipient, id, ciphertext) VALUES (?1, ?2, ?3)",
-                params![recipient.as_bytes(), id.0, ciphertext],
+                "INSERT INTO outbox(recipient, id, ciphertext, chat) VALUES (?1, ?2, ?3, ?4)",
+                params![recipient.as_bytes(), id.0, ciphertext, name],
             )?;
             Ok(PendingMessage { number: db.last_insert_rowid(), ciphertext })
         })
@@ -102,11 +102,27 @@ impl Profile {
     ///
     /// * Contact, conversation or storage errors prevent automatic retries
     pub fn pending_messages(&mut self, recipient: MailboxAddress) -> Result<Vec<PendingMessage>> {
+        let name = self.conversation_contact()?.ok_or(Error::NoActiveConversation)?;
+        self.pending_for(&name, recipient)
+    }
+
+    /// ### Retry an existing chat without changing the visible conversation
+    ///
+    /// * `name` - Saved owner of the pending messages
+    /// * `recipient` - Mailbox to check against the current pin
+    ///
+    /// #### Errors
+    ///
+    /// * Trust, mailbox or database errors prevent returning ciphertext
+    pub fn pending_for(&mut self, name: &str, recipient: MailboxAddress) -> Result<Vec<PendingMessage>> {
         self.update(|db| {
-            check_destination(db, None, recipient)?;
+            if contacts::contact_mailbox(db, name)? != Some(recipient) {
+                return Err(Error::MailboxChanged);
+            }
             expire(db)?;
-            let mut query = db.prepare("SELECT number, ciphertext FROM outbox WHERE recipient = ?1 ORDER BY number")?;
-            let rows = query.query_map([recipient.as_bytes()], |row| {
+            let mut query =
+                db.prepare("SELECT number, ciphertext FROM outbox WHERE recipient = ?1 AND chat = ?2 ORDER BY number")?;
+            let rows = query.query_map(params![recipient.as_bytes(), name], |row| {
                 Ok(PendingMessage { number: row.get(0)?, ciphertext: row.get(1)? })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -159,17 +175,21 @@ impl Profile {
     /// #### Errors
     ///
     /// * Contact, MLS or storage errors leave no new record to acknowledge
-    pub(crate) fn receive_once(&mut self, id: MessageId, ciphertext: &[u8]) -> Result<Option<String>> {
+    pub(crate) fn receive_once(&mut self, id: MessageId, ciphertext: &[u8]) -> Result<(String, Option<String>)> {
         self.update(|db| {
-            require_trusted_conversation(db)?;
+            let name = conversations::route(db, ciphertext)?;
             expire(db)?;
             // Only exact copies of previously authenticated bytes can skip MLS.
             // A failed decryption rolls back this insert along with the ratchet.
-            let inserted = db.execute("INSERT INTO received(id) VALUES (?1) ON CONFLICT DO NOTHING", [id.0])?;
+            let inserted = db.execute(
+                "INSERT INTO received(id, chat) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                params![id.0, name],
+            )?;
             if inserted == 0 {
-                return Ok(None);
+                return Ok((name, None));
             }
-            Ok(Some(load_client(db)?.receive(ciphertext)?))
+            let text = conversations::load(db, Some(&name))?.receive(ciphertext)?;
+            Ok((name, Some(text)))
         })
     }
 }

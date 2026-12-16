@@ -38,6 +38,7 @@ fn version_two_chat_retries_until_reset() -> Result<()> {
          DROP TRIGGER retire_deliveries;
          DROP TABLE outbox;
          DROP TABLE received;
+         DROP TABLE conversations;
          PRAGMA user_version = 2;",
     )?;
     drop(bell);

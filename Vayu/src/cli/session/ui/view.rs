@@ -80,7 +80,7 @@ impl Screen {
         let feed = Rect::new(chat.x, 4, chat.width, height - 9);
         if self.naming || matches!(self.question, Question::Invitation(_) | Question::Fingerprint { .. }) {
             self.guide(frame, feed);
-        } else if self.entries.is_empty() && !self.waiting && height >= 18 {
+        } else if self.selected.is_none() && self.entries.is_empty() && !self.waiting && height >= 18 {
             self.welcome(frame, feed);
         } else {
             self.transcript(frame, feed);
@@ -123,10 +123,23 @@ impl Screen {
         label(frame, row(inner, 1), "MESSAGES", MUTED);
         let current = self.selected.as_deref().unwrap_or("New conversation");
         frame.render_widget(Line::from(format!(" ◆ {current}")).bg(RAISED).fg(LILAC).bold(), row(inner, 3));
-        self.button(frame, row(inner, 5), "Contacts       Ctrl+L", Action::Contacts, false);
-        label(frame, row(inner, 7), "QUICK ACTIONS", MUTED);
+        let mut offset = 4;
+        for (index, name) in self.chats.iter().enumerate() {
+            if offset + 11 >= inner.height {
+                break;
+            }
+            let name = super::display(name);
+            if name != current {
+                let area = row(inner, offset);
+                label(frame, area, &format!("   {name}"), INK);
+                self.hits.push((area, Action::Switch(index)));
+                offset += 1;
+            }
+        }
+        self.button(frame, row(inner, offset + 1), "Contacts       Ctrl+L", Action::Contacts, false);
+        label(frame, row(inner, offset + 3), "QUICK ACTIONS", MUTED);
         for (i, &(action, name, key)) in ACTIONS[..4].iter().enumerate() {
-            let rect = row(inner, 8 + i as u16 * 2);
+            let rect = row(inner, offset + 4 + i as u16 * 2);
             self.action_row(frame, rect, action, name, key, false);
         }
     }

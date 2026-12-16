@@ -7,7 +7,7 @@ use super::{
 
 const HELP: &[&str] = &[
     "GETTING STARTED",
-    "Ctrl+L lists saved contacts. Choose a name to use a fresh invite or return to the open chat.",
+    "Ctrl+L lists saved contacts. Click a chat or use arrows and Enter to switch. Ready means you can start a chat with Ctrl+G.",
     "Both people share an invite (Ctrl+S), then add each other (Ctrl+N). Check the full fingerprint through a separate trusted channel. One person starts the chat (Ctrl+G) while both are connected.",
     "",
     "MESSAGES",

@@ -1,4 +1,4 @@
-//! Passphrase protected profiles for one client and one MLS converstion.
+//! Passphrase protected profiles for one client and its MLS conversations.
 //!
 //! Each operation uses the unlocked profiles database. Callers must verify
 //! contact fingerprints through an authenticated channel independent of the
@@ -9,6 +9,7 @@
 mod tests;
 
 mod contacts;
+mod conversations;
 mod delivery;
 mod mailbox;
 mod route;
@@ -210,7 +211,7 @@ impl Profile {
     /// * [`Error::ContactUnverified`] or [`Error::ContactKeyChanged`] if the contact is untrusted
     /// * [`Error::UnsupportedKeyPackageCipherSuite`] if the package uses another cipher suite
     /// * [`Error::InvalidMailboxAddress`] or [`Error::MailboxChanged`] for a missing, invalid or conflicting mailbox
-    /// * [`Error::ConversationAlreadyExists`] if the client already has a group
+    /// * [`Error::ConversationAlreadyExists`] if this contact already has a group
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if stored MLS state is missing
     /// * [`Error::Database`] or [`Error::OpenMls`] if package validation, setup or storage fails
     pub fn invite(&mut self, contact: &str, key_package: &[u8]) -> Result<Vec<u8>> {
@@ -235,7 +236,7 @@ impl Profile {
         forward: impl FnOnce(Vec<u8>) -> Result<T>,
     ) -> Result<T> {
         self.update(|db| {
-            let mut client = load_client(db)?;
+            let mut client = conversations::load(db, Some(contact))?;
             let package = client.validate_package(key_package)?;
             let key = package.leaf_node().signature_key().as_slice();
             // Commit a trust warning even though there is no Welcome.
@@ -264,7 +265,7 @@ impl Profile {
     /// #### Errors
     ///
     /// * [`Error::ContactUnverified`] or [`Error::ContactKeyChanged`] if the inviter is untrusted
-    /// * [`Error::ConversationAlreadyExists`] if the client already has a group
+    /// * [`Error::ConversationAlreadyExists`] if this contact already has a group
     /// * [`Error::ExpectedWelcome`] or [`Error::WelcomeConversationMismatch`] if the decoded
     ///   message is the wrong type or fails the expected membership or cipher suite checks
     /// * [`Error::SigningKeyUnavailable`] or [`Error::IncompleteConversation`] if stored MLS state is missing
@@ -272,7 +273,7 @@ impl Profile {
     pub fn join(&mut self, contact: &str, welcome: &[u8]) -> Result<()> {
         self.update(|db| {
             let key = contacts::trusted_key(db, contact)?;
-            let mut client = load_client(db)?;
+            let mut client = conversations::load(db, Some(contact))?;
             client.join(welcome, &key)?;
             bind_conversation(db, contact, &client)
         })
@@ -345,9 +346,8 @@ impl Profile {
     /// * The database update or commit fails
     pub fn forget_conversation(&mut self) -> Result<()> {
         self.update(|db| {
-            load_client(db)?.forget_group()?;
-            db.execute("UPDATE profile SET group_id = NULL, contact_name = NULL WHERE singleton = 1", [])?;
-            Ok(())
+            let name = conversation_contact(db)?.ok_or(Error::NoActiveConversation)?;
+            conversations::remove(db, &name)
         })
     }
 
@@ -369,8 +369,8 @@ impl Profile {
     /// * [`Error::Database`] or [`Error::OpenMls`] if decoding, authentication, decryption or storage fails
     pub fn receive(&mut self, bytes: &[u8]) -> Result<String> {
         self.update(|db| {
-            require_trusted_conversation(db)?;
-            load_client(db)?.receive(bytes)
+            let name = conversations::route(db, bytes)?;
+            conversations::load(db, Some(&name))?.receive(bytes)
         })
     }
 
@@ -427,6 +427,7 @@ fn load_client(db: &Connection) -> Result<Client<Provider<'_>>> {
 /// * [`Error::Database`] if the stored conversation cannot be updated
 fn bind_conversation(db: &Connection, contact: &str, client: &Client<Provider<'_>>) -> Result<()> {
     let group_id = client.group_id().ok_or(Error::NoActiveConversation)?;
+    db.execute("INSERT INTO conversations VALUES (?1, ?2)", params![contact, group_id])?;
     db.execute("UPDATE profile SET group_id = ?1, contact_name = ?2 WHERE singleton = 1", params![group_id, contact])?;
     Ok(())
 }

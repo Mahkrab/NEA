@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Error, Result};
 
-use super::{Profile, MailboxAddress, conversation_contact, load_client};
+use super::{Profile, MailboxAddress, conversations};
 pub(super) use invitations::{contact_mailbox, remember_mailbox};
 
 /// ### Trust state of a given contact key
@@ -131,11 +131,8 @@ impl Profile {
             return Err(Error::OwnContactKey);
         }
         self.update(|db| {
-            if contact_record(db, name)?.is_some_and(|(pinned, _)| pinned != public_key)
-                && conversation_contact(db)?.as_deref() == Some(name)
-            {
-                load_client(db)?.forget_group()?;
-                db.execute("UPDATE profile SET group_id = NULL, contact_name = NULL WHERE singleton = 1", [])?;
+            if contact_record(db, name)?.is_some_and(|(pinned, _)| pinned != public_key) {
+                conversations::remove(db, name)?;
             }
             db.execute(
                 "INSERT INTO contacts (name, public_key, needs_verification) VALUES (?1, ?2, 0)

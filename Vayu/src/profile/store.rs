@@ -11,7 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{Error, Result};
 
 /// ### Supported profile database schema version
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// ### JSON codec for OpenMLS database values
 #[derive(Default)]
@@ -55,7 +55,7 @@ impl Codec for Json {
     }
 
     /// ### Decode an OpenMLS storage value
-    /// 
+    ///
     /// This function will make a pie appear from just a slice! Incredible.
     ///
     /// #### Errors
@@ -206,7 +206,7 @@ pub(super) fn needs_mailbox_upgrade(connection: &Connection) -> Result<bool> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         1 => Ok(true),
-        2 | 3 | SCHEMA_VERSION => Ok(false),
+        2 | 3 | 4 | SCHEMA_VERSION => Ok(false),
         _ => Err(Error::UnsupportedProfile),
     }
 }
@@ -225,12 +225,32 @@ pub(super) fn upgrade(connection: &Connection) -> Result<()> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
         2 => add_delivery(connection)?,
-        3 => {}
+        3 | 4 => {}
         SCHEMA_VERSION => return Ok(()),
         _ => return Err(Error::UnsupportedProfile),
     }
     // Earlier clients could use either route without recording which one.
-    connection.execute_batch("ALTER TABLE profile ADD COLUMN relay TEXT NOT NULL DEFAULT 'unset';")?;
+    if version < 4 {
+        connection.execute_batch("ALTER TABLE profile ADD COLUMN relay TEXT NOT NULL DEFAULT 'unset';")?;
+    }
+    // Version four had exactly one owner for all outstanding deliveries.
+    // Copy that binding before replacing the trigger which erased them on a switch.
+    connection.execute_batch(
+        "CREATE TABLE conversations (
+            name TEXT PRIMARY KEY REFERENCES contacts(name),
+            group_id BLOB NOT NULL UNIQUE
+        ) STRICT;
+        INSERT INTO conversations SELECT contact_name, group_id FROM profile WHERE group_id IS NOT NULL;
+        DROP TRIGGER retire_deliveries;
+        ALTER TABLE outbox ADD COLUMN chat TEXT REFERENCES conversations(name);
+        ALTER TABLE received ADD COLUMN chat TEXT REFERENCES conversations(name);
+        UPDATE outbox SET chat = (SELECT contact_name FROM profile);
+        UPDATE received SET chat = (SELECT contact_name FROM profile);
+        CREATE TRIGGER retire_deliveries BEFORE DELETE ON conversations BEGIN
+            DELETE FROM outbox WHERE chat = OLD.name;
+            DELETE FROM received WHERE chat = OLD.name;
+        END;",
+    )?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

@@ -23,6 +23,8 @@ pub(super) struct Contact {
     pub name: String,
     pub changed: bool,
     pub active: bool,
+    pub saved: bool,
+    pub invited: bool,
 }
 
 /// ### Updates safe to display after the session has checked the input
@@ -33,14 +35,17 @@ pub(super) enum Update {
         accepted: bool,
     },
     Contacts(Vec<Contact>),
+    Chats(Vec<String>),
     Setup(bool),
+    Focus(String),
+    Retire(String),
     Help,
     Share(String, String),
     Notice(String),
     Error(String),
     Received(String, String),
     /// Only the first send has plaintext. A retry after unlocking has just the number.
-    Submitted(i64, Option<String>, Submission),
+    Submitted(String, i64, Option<String>, Submission),
     Confirmed(i64),
     Reset,
 }
@@ -78,7 +83,7 @@ impl Output {
             return;
         }
         match update {
-            Update::Ready { .. } | Update::Setup(_) => {}
+            Update::Ready { .. } | Update::Chats(_) | Update::Focus(_) | Update::Retire(_) | Update::Setup(_) => {}
             Update::Contacts(rows) => {
                 if rows.is_empty() {
                     println!("No contacts yet. Use /add NAME.");
@@ -88,6 +93,10 @@ impl Output {
                         "Check key"
                     } else if row.active {
                         "Open chat"
+                    } else if row.saved {
+                        "Chat"
+                    } else if row.invited {
+                        "Ready"
                     } else {
                         "Verified"
                     };
@@ -98,8 +107,8 @@ impl Output {
             Update::Notice(text) | Update::Error(text) => println!("{text}"),
             Update::Share(token, key) => println!("Invitation: {token}\nMy fingerprint: {key}"),
             Update::Received(name, text) => println!("{name}: {text}"),
-            Update::Submitted(n, None, _) => println!("Retried message #{n}. Awaiting receipt."),
-            Update::Submitted(n, Some(_), status) => {
+            Update::Submitted(_, n, None, _) => println!("Retried message #{n}. Awaiting receipt."),
+            Update::Submitted(_, n, Some(_), status) => {
                 let action = match status {
                     Submission::Forwarded => "accepted for forwarding",
                     Submission::Queued => "queued the message in memory",
