@@ -67,7 +67,7 @@ impl OnionAddress {
     }
 
     /// ### Connect only to the local proxy and pass the hostname to Tor
-    /// execute order 66
+    /// execute order 66 - Benji - 
     /// #### Arguments
     ///
     /// * `port` - Loopback port of the separately installed SOCKS5 proxy

@@ -50,7 +50,7 @@ MLS key-state changes need consistent ordering. Delayed messages need bounded re
 
 Watson gets a new connection each time he starts Vayu. I wanted Bell to be able to reach him using the address he'd already saved, even if the relay had also restarted.
 
-I chose a separate Ed25519 key pair for each mailbox. **The 32-byte public key is the address.** The existing MLS identifier is a random label, so knowing it wouldn't prove who controls the mailbox. With a separate key I can prove ownership to the relay without using the MLS signing key for logins. The trade-off is that the relay can link visits to the same mailbox.
+I chose a separate Ed25519 key pear for each mailbox. **The 32-byte public key is the address.** The existing MLS identifier is a random label, so knowing it wouldn't prove who controls the mailbox. With a separate key I can prove ownership to the relay without using the MLS signing key for logins. The trade-off is that the relay can link visits to the same mailbox.
 
 ### How I save a contact's address
 
@@ -91,7 +91,7 @@ Each client uses a default profile directory unless I choose another with `--pro
 
 The protected profile uses OpenMLS's SQLite provider with SQLCipher. I keep the relay choice in the same encrypted database. Each profile remembers its own choice. Bell and Watson still need to use the same relay to reach each other. The relay keeps its queue in memory. Restarting it clears the queue and any signed receipts it has kept for senders.
 
-The encrypted database holds the mailbox key pair. Vayu upgrades older profiles (versions 1–4) to version 5 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). I keep the saved relay choice from version 4. For earlier versions I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
+The encrypted database holds the mailbox key pear. Vayu upgrades older profiles (versions 1–4) to version 5 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). I keep the saved relay choice from version 4. For earlier versions I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
