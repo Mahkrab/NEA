@@ -178,6 +178,8 @@ I took the idea of keeping shortcuts next to the actions from looking at [termin
  Ctrl+K Actions   Ctrl+P Help   Ctrl+Q Quit
 ```
 
+Once I've verified a new contact I can write a draft straight away. The button beside it says Start until the chat is ready. Starting a chat leaves the draft in place. I can check the recipient before I press Send.
+
 I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries per chat in memory for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
 
 I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. I can click a saved chat in the sidebar. In Contacts I can type part of a name, then use the arrow keys and Enter. I keep each result linked to its original contact so a click still opens the right chat after filtering. In the line interface I use `/open Watson`. If I've verified someone but haven't started a chat, I can use their invitation until I close Vayu. After that I need a fresh one.

@@ -88,7 +88,13 @@ impl Screen {
             self.transcript(frame, feed);
         }
         if self.setup && !self.naming && matches!(self.question, Question::Message) {
-            self.button(frame, row(chat, 2), " Ctrl+G Start chat · or wait for them to start ", Action::Chat, true);
+            self.button(
+                frame,
+                row(chat, 2),
+                " Ctrl+G Start chat · only one person needs to start ",
+                Action::Chat,
+                true,
+            );
         }
         self.composer(frame, Rect::new(chat.x, height - 5, chat.width, 3));
         let footer = row(area, height - 1);
@@ -170,11 +176,11 @@ impl Screen {
         let y = area.y + (area.height - 7) / 2;
         let line = |offset| Rect::new(area.x, y + offset, area.width, 1);
         frame.render_widget(Line::from("◇  Start a private chat").centered().bold().fg(INK), line(0));
-        frame.render_widget(Line::from("Exchange invites and check your keys.").centered().fg(MUTED), line(2));
+        frame.render_widget(Line::from("Both share, then add each other.").centered().fg(MUTED), line(2));
         let x = area.x + (area.width - 34) / 2;
         self.button(frame, Rect::new(x, y + 4, 16, 1), "  Share invite  ", Action::Share, true);
         self.button(frame, Rect::new(x + 18, y + 4, 16, 1), "  Add contact   ", Action::Add, false);
-        frame.render_widget(Line::from("One person then starts the chat.").centered().fg(MUTED), line(6));
+        frame.render_widget(Line::from("Check fingerprints separately.").centered().fg(MUTED), line(6));
     }
 
     /// ### Keep the editor anchored while new events change the transcript
@@ -215,7 +221,11 @@ impl Screen {
         if self.waiting {
             label(frame, send, "Wait…", GOLD);
         } else {
-            self.button(frame, send, &format!("{button:^8}"), Action::Submit, true);
+            if self.setup && !prompt && !self.chat.draft.text.starts_with('/') {
+                self.button(frame, send, " Start  ", Action::Chat, true);
+            } else {
+                self.button(frame, send, &format!("{button:^8}"), Action::Submit, true);
+            }
             frame.set_cursor_position((edit.x + cursor, edit.y));
         }
     }

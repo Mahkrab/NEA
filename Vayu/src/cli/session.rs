@@ -429,8 +429,11 @@ impl Session {
             && let Some(Peer::Saved(active) | Peer::Invited(active, _)) = &self.peer
             && active != &name
         {
-            self.out
-                .notice(format!("{status}. Saved {}. Still chatting with {}.", display(&name), display(active)));
+            self.out.notice(format!(
+                "{status}. Saved {}. Still chatting with {}. Open Contacts (Ctrl+L) to switch.",
+                display(&name),
+                display(active)
+            ));
             return Ok(());
         }
         self.open_chat(&name)?;

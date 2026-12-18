@@ -43,7 +43,12 @@ impl Entry {
                     "Queued" => GOLD,
                     _ => MUTED,
                 };
-                let line = Line::from(vec!["You".fg(LILAC).bold(), Span::raw("  "), Span::raw(*state).fg(color)]);
+                let label = match *state {
+                    "Queued" if width >= 35 => "Queued · waiting at relay",
+                    "Confirmed" if width >= 46 => "Confirmed · received by their device",
+                    _ => state,
+                };
+                let line = Line::from(vec!["You".fg(LILAC).bold(), Span::raw("  "), Span::raw(label).fg(color)]);
                 (Some(line), text.as_deref().unwrap_or("Retried from the protected outbox"), INK)
             }
             Self::Notice(text) => (None, text.as_str(), MUTED),

@@ -55,4 +55,12 @@ In my [terminal test](/Vayu/tests/terminal/screen.rs) I typed “Only for Watson
 
 I also scrolled back through nine messages from Watson and switched to Holmes. Watson sent a long reply. When I switched back I could still see the same lines, with one new message waiting below. I pressed Esc to see it and the unread count cleared.
 
-Next I'll try these tasks with someone who hasn't used Vayu before and see where they need help.
+## Phase 5: trying the whole workflow
+
+I tried typing my first message before I started the chat. Ctrl+G told me to finish or clear the draft, but I couldn't send it until I'd started the chat. I'd accidentally made deleting my message the easiest way out.
+
+I changed the [message box](/Vayu/src/cli/session/ui/view.rs) to show Start until the chat is ready. I repeated the test with “Waiting for Watson”. This time Ctrl+G started the chat and left the message for me to send. I also added a hint about switching contacts and a short explanation beside Queued and Confirmed.
+
+## Milestone 5 sign-off
+
+I can now switch between Watson and Holmes without losing my place or sending a draft to the wrong person. In my [terminal tests](/docs/project/testing/README.md#milestone-5-using-the-terminal), Holmes received “Green folder” and Watson collected “Blue notebook” after reconnecting. I saw the status change from Queued to Confirmed. That covers the behaviour I set out to check in O14.

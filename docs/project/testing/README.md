@@ -150,3 +150,18 @@ I kept the Pi's observation running from before the first login until both clien
 This time I counted four source ports, one for each login, with at most two connections open together. Every peer address was `127.0.0.1`. The relay service wrote no journal entries during the exchange.
 
 This meets O11 for the workflow I tested. The Vayu relay could see the local Tor connection and the mailbox details described above. I didn't test whether an observer elsewhere could link the two clients by comparing traffic timings.
+
+## Milestone 5: using the terminal
+
+### O14 — switching chats and checking delivery
+
+I ran the [terminal tests](/Vayu/tests/terminal/screen.rs) with temporary profiles and a local relay. The tests send key presses and clicks to the client and check what appears on screen.
+
+| What I tried | What I saw |
+| --- | --- |
+| Type a draft before starting the chat | On the first run Ctrl+G asked me to clear the draft and Watson never joined. After the fix I could start the chat and the text stayed in the editor until I pressed Enter. |
+| Verify Watson and Holmes, then switch halfway through “Blue notebook” | Watson's draft stayed in his chat. I typed “Green folder” for Holmes. |
+| Receive Watson's reply while typing to Holmes and resize from 80 × 24 to 110 × 28 | I still saw “To Holmes” above “Green folder”. Holmes received that message. |
+| Send “Blue notebook” while Watson was offline and reopen Bell | Bell saw “Queued”. When Watson came back he received “Blue notebook” and Bell saw “Confirmed”. |
+
+I can repeat these checks from the project root with `cargo test --locked --manifest-path Vayu/Cargo.toml --test cli terminal::screen`.

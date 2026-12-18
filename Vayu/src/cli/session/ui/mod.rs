@@ -248,6 +248,10 @@ impl Screen {
                 return;
             }
             Update::Setup(start) => {
+                // The other user can start the chat while our local setup hint is visible.
+                if self.setup && !start && self.panel.is_none() {
+                    self.feedback = None;
+                }
                 self.setup = start;
                 return;
             }

@@ -46,7 +46,7 @@ I want to be able to add Watson and Holmes, move between their chats and always 
 - Phase 2: Add a contact list and guide both people through exchanging invitations, verifying fingerprints and starting a chat. Let me cancel without changing the open chat.
 - Phase 3: Support several one-to-one chats in a profile. Keep the existing chat and pending messages when upgrading. Check that messages, retries and receipts reach the right conversation even when another is open.
 - Phase 4: Keep a draft and scroll position for each chat during the session. Show unread messages and make it easy to find a chat, edit a message before sending and see who will receive it.
-- Phase 5: Test [O14](/docs/project/analysis/README.md#objectives-and-success-criteria) with a first-time user. Try switching chats mid-draft, receiving a message while typing, resizing the terminal and reconnecting. Record where the user needed help, refine the interface and repeat those tasks.
+- Phase 5: Check [O14](/docs/project/analysis/README.md#objectives-and-success-criteria) with two contacts. Switch chats mid-draft, receive a message while typing, resize the terminal and reconnect. Check who receives each message and how its delivery status changes. Fix any problems and repeat the checks.
 
 ### Milestone 6: Distributed relay network (optional)
 

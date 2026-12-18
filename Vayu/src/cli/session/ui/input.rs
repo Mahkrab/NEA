@@ -334,7 +334,7 @@ impl Screen {
                     format!("/add {}", contact.name)
                 }
             }
-            Chat | Reset if !self.chat.draft.text.is_empty() => {
+            Reset if !self.chat.draft.text.is_empty() => {
                 self.feedback = Some("Finish or clear your draft first".into());
                 return Ok(());
             }
@@ -349,6 +349,12 @@ impl Screen {
             Reset => "/reset".into(),
             Submit => {
                 let line = &self.chat.draft.text;
+                // Starting the chat never submits a draft, even if setup fails.
+                if self.setup && !line.starts_with('/') {
+                    self.feedback =
+                        Some("Start the chat with Ctrl+G first. Your draft is saved for this session.".into());
+                    return Ok(());
+                }
                 if line.is_empty() {
                     return Ok(());
                 }

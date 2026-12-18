@@ -214,15 +214,21 @@ fn shortcuts_establish_a_chat_and_show_queued_delivery() {
     let watson_details = watson.share();
     bell.verify("Watson", watson_details);
     watson.verify("Bell", bell_details);
+    bell.keys("Waiting for Watson");
+    bell.wait("Waiting for Watson");
+    bell.keys("\r");
+    bell.wait("Start the chat with Ctrl+G first");
     bell.keys("\x07");
     watson.wait("Conversation with Bell ready.");
     watson.keys("\x11");
     watson.closed(true);
-    bell.keys("Waiting for Watson\r");
-    assert!(!bell.wait("Queued").contains("#1"));
+    bell.wait("Relay accepted the conversation");
+    assert!(bell.wait("Waiting for Watson").contains("To Watson"));
+    bell.keys("\r");
+    assert!(!bell.wait("Queued · waiting at relay").contains("#1"));
     let mut watson = Client::open(&root.path().join("watson"), &port);
     watson.wait("Waiting for Watson");
-    let screen = bell.wait("Confirmed");
+    let screen = bell.wait("Confirmed · received by their device");
     assert!(!screen.contains("Queued"));
     assert!(!screen.contains("#1"));
     drop(server);
@@ -464,4 +470,81 @@ fn switching_restores_the_reading_position_until_latest() -> vayu::Result<()> {
     let contacts = bell.wait("Navigate");
     assert!(!contacts.contains("unread"));
     Ok(())
+}
+
+/// ### Rehearse O14 with two new contacts without making a claim about human usability
+#[test]
+fn two_new_contacts_keep_their_recipients_through_resize_and_reconnect() {
+    let root = tempfile::tempdir().unwrap();
+    let (_relay, port) = relay();
+    let open = |name: &str| {
+        let path = root.path().join(name);
+        drop(vayu::profile::Profile::create(&path, PASSPHRASE).unwrap());
+        Client::open(&path, &port)
+    };
+    let mut bell = open("bell");
+    let mut watson = open("watson");
+    let mut holmes = open("holmes");
+    let details = bell.share();
+    bell.verify("Watson", watson.share());
+    watson.verify("Bell", details);
+    bell.keys("\x07");
+    watson.wait("Conversation with Bell ready.");
+    bell.wait("Relay accepted the conversation");
+
+    let details = bell.share();
+    bell.verify("Holmes", holmes.share());
+    holmes.verify("Bell", details);
+    bell.wait("to switch.");
+    bell.keys("Blue notebook");
+    bell.wait("Blue notebook");
+    bell.keys("\x0c");
+    bell.wait("Navigate");
+    bell.keys("holm\r");
+    bell.wait("To Holmes");
+    bell.wait("Ctrl+G Start chat");
+    // Click Start in the 80 × 24 composer. Sending still needs another action.
+    bell.keys("\x1b[<0;74;21M\x1b[<0;74;21m");
+    holmes.wait("Conversation with Bell ready.");
+    bell.wait("Relay accepted the conversation");
+    bell.keys("Green folder");
+    bell.wait("Green folder");
+    watson.keys("Still there?\r");
+    bell.wait("Contacts 1");
+    bell.terminal
+        .master
+        .resize(PtySize { rows: 28, cols: 110, ..PtySize::default() })
+        .unwrap();
+    bell.parser.set_size(28.try_into().unwrap(), 110.try_into().unwrap());
+    bell.wait("QUICK ACTIONS");
+    let screen = bell.wait("Green folder");
+    assert!(screen.contains("To Holmes"));
+    assert!(!screen.contains("Blue notebook"));
+    bell.keys("\r");
+    holmes.wait("Green folder");
+    bell.wait("Confirmed · received by their device");
+    bell.keys("\x0c");
+    bell.wait("Navigate");
+    bell.keys("wat\r");
+    bell.wait("To Watson");
+    bell.wait("Blue notebook");
+    bell.wait("Still there?");
+    watson.keys("\x11");
+    watson.closed(true);
+    bell.keys("\r");
+    bell.wait("Queued · waiting at relay");
+    bell.keys("\x11");
+    bell.closed(true);
+
+    let mut bell = Client::open(&root.path().join("bell"), &port);
+    bell.wait("To Watson");
+    bell.wait("Queued · waiting at relay");
+    let mut watson = Client::open(&root.path().join("watson"), &port);
+    assert!(!watson.wait("Blue notebook").contains("Green folder"));
+    bell.wait("Confirmed · received by their device");
+    // Read a fresh frame before checking that Holmes never saw Watson's message.
+    bell.keys("/open Holmes\r");
+    bell.wait("To Holmes");
+    bell.keys("Back online\r");
+    assert!(!holmes.wait("Back online").contains("Blue notebook"));
 }
