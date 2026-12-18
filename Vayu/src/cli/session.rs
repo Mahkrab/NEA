@@ -3,11 +3,14 @@
 //! The profile keeps the mailbox and MLS state. The selected invitation
 //! supplies the single-use package for starting a conversation.
 
+mod output;
 mod peer;
+mod ui;
 
 use std::{
     io::{self, Write},
     sync::mpsc,
+    collections::HashMap,
     thread, mem,
 };
 
@@ -19,13 +22,16 @@ use vayu::{
 };
 
 use peer::Peer;
+use output::{Output, Update, Question};
 use super::{
     CliError, Result,
     link::{Event, Link, Submission},
 };
 
 /// ### Interactive commands shown to the user
-const HELP: &str = "/share       Generate a fresh invitation and show my fingerprint.
+const HELP: &str = "/contacts    List saved contacts and verification warnings.
+/open NAME   Switch to a saved chat or a verified invitation.
+/share       Generate a fresh invitation and show my fingerprint.
 /add NAME    Paste their invitation and verify their fingerprint if needed.
 /chat        Start a conversation with the selected contact.
 /retry       Retry unconfirmed messages in this chat.
@@ -51,7 +57,7 @@ enum Prompt {
     #[default]
     Command,
     Invitation(String),
-    Fingerprint(String, Invitation),
+    Fingerprint(String, Invitation, String, bool),
     Reset,
 }
 
@@ -70,8 +76,10 @@ impl Prompt {
 struct Session {
     profile: Profile,
     peer: Option<Peer>,
+    invitations: HashMap<String, Invitation>,
     prompt: Prompt,
     link: Link,
+    out: Output,
 }
 
 /// ### Read commands and display authenticated incoming messages while idle
@@ -80,15 +88,31 @@ struct Session {
 ///
 /// * `profile` - Unlocked profile used by the session
 /// * `connection` - Registered relay connection
+/// * `plain` - Use the line interface for basic terminals
+/// * `tor` - Whether this connection was established through Tor
 ///
 /// #### Errors
 ///
 /// * Terminal, profile or relay errors end the session
-pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
+pub(super) fn run(profile: Profile, connection: RelayConnection, plain: bool, tor: bool) -> Result<()> {
     // A reconnect can bring a full mailbox and a receipt for every retry before
     // the session starts handling events. Keep room for both and normal input.
     let (events, input) = mpsc::sync_channel(2 * MAILBOX_LIMIT + 32);
     let link = Link::start(connection, events.clone()).map_err(CliError::RelayLost)?;
+    let mut session = Session {
+        profile,
+        peer: None,
+        invitations: HashMap::new(),
+        prompt: Prompt::Command,
+        link,
+        out: Output::default(),
+    };
+    if !plain {
+        return ui::run(events, tor, move |updates| {
+            session.out = Output::Screen(updates);
+            session.serve(input)
+        });
+    }
     thread::Builder::new().name("vayu-input".into()).spawn(move || {
         loop {
             let mut line = String::new();
@@ -100,52 +124,91 @@ pub(super) fn run(profile: Profile, connection: RelayConnection) -> Result<()> {
         }
     })?;
 
-    let mut session = Session { profile, peer: None, prompt: Prompt::Command, link };
-    if let Err(error) = session.resume() {
-        if session.link.failed() {
-            println!("Retry interrupted. Unconfirmed messages remain in the profile.");
-            return Err(CliError::RelayLost(error));
-        }
-        return Err(error.into());
-    }
-    loop {
-        print!("{}", session.prompt.label());
-        io::stdout().flush()?;
-        match input.recv() {
-            Ok(Event::Input(line)) => {
-                let Some(line) = line? else { return Ok(()) };
-                match session.input(line.trim_end_matches(['\r', '\n'])) {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(error) if session.link.failed() => {
-                        println!("Relay acceptance is unconfirmed.");
-                        return Err(CliError::RelayLost(error));
-                    }
-                    Err(error) => println!("Error: {error}"),
-                }
-            }
-            Ok(Event::Delivery(kind, bytes)) => {
-                println!();
-                if let Err(error) = session.delivery(kind, &bytes) {
-                    println!("Incoming payload rejected: {error}");
-                }
-            }
-            Ok(Event::Confirmed(proof)) => {
-                if let Some(number) = session.profile.confirm_delivery(proof)? {
-                    println!("\nMessage #{number}: recipient confirmed receipt.");
-                }
-            }
-            Ok(Event::RelayLost(error)) => {
-                println!();
-                return Err(CliError::RelayLost(error));
-            }
-            Err(_) => return Err(CliError::RelayLost(Error::RelayIo(io::ErrorKind::BrokenPipe.into()))),
-        }
-    }
+    session.serve(input)
 }
 
 impl Session {
-    /// ### Resume the profile's single conversation after mailbox login
+    /// ### Process network events and submitted lines in order on the profile owner
+    ///
+    /// #### Arguments
+    ///
+    /// * `input` - Shared inbox for both user commands and the relay reader
+    ///
+    /// #### Errors
+    ///
+    /// * Transport, terminal and storage failures end the session
+    fn serve(&mut self, input: mpsc::Receiver<Event>) -> Result<()> {
+        if let Err(error) = self.resume() {
+            if self.link.failed() {
+                self.out
+                    .notice("Retry interrupted. Unconfirmed messages remain in the profile.");
+                return Err(CliError::RelayLost(error));
+            }
+            return Err(error.into());
+        }
+        self.ready(true);
+        loop {
+            if matches!(self.out, Output::Plain) {
+                print!("{}", self.prompt.label());
+                io::stdout().flush()?;
+            }
+            match input.recv() {
+                Ok(Event::Input(line)) => {
+                    let Some(line) = line? else { return Ok(()) };
+                    match self.input(line.trim_end_matches(['\r', '\n'])) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => self.ready(true),
+                        Err(error) if self.link.failed() => {
+                            self.out.notice("Relay acceptance is unconfirmed.");
+                            return Err(CliError::RelayLost(error));
+                        }
+                        Err(error) => {
+                            self.out.error(format!("Error: {error}"));
+                            self.ready(false);
+                        }
+                    }
+                }
+                Ok(Event::Delivery(kind, bytes)) => {
+                    if matches!(self.out, Output::Plain) {
+                        println!();
+                    }
+                    if let Err(error) = self.delivery(kind, &bytes) {
+                        self.out.error(format!("Incoming payload rejected: {error}"));
+                    }
+                }
+                Ok(Event::Confirmed(proof)) => {
+                    if let Some(number) = self.profile.confirm_delivery(proof)? {
+                        self.out.emit(Update::Confirmed(number));
+                    }
+                }
+                Ok(Event::RelayLost(error)) => return Err(CliError::RelayLost(error)),
+                Err(_) => return Err(CliError::RelayLost(Error::RelayIo(io::ErrorKind::BrokenPipe.into()))),
+            }
+        }
+    }
+
+    /// ### Acknowledge one submitted line before accepting another answer
+    ///
+    /// * `accepted` - A rejected send leaves the original draft editable
+    fn ready(&self, accepted: bool) {
+        if matches!(self.out, Output::Plain) {
+            return;
+        }
+        let question = match &self.prompt {
+            Prompt::Command => Question::Message,
+            Prompt::Invitation(name) => Question::Invitation(display(name)),
+            Prompt::Fingerprint(name, _, digest, changed) => {
+                Question::Fingerprint { name: display(name), digest: digest.clone(), changed: *changed }
+            }
+            Prompt::Reset => Question::Reset,
+        };
+        let selected = self.peer.as_ref().map(|peer| match peer {
+            Peer::Saved(name) | Peer::Invited(name, _) => display(name),
+        });
+        self.out.emit(Update::Ready { question, selected, accepted });
+    }
+
+    /// ### Retry saved chats and resume the last selection after mailbox login
     ///
     /// Keep a blocked contact selected so attempts to send explain what needs
     /// verifying. The user can still run `/add` or `/reset` in the same session.
@@ -155,21 +218,43 @@ impl Session {
     /// * [`Error::Database`] if the conversation or contact cannot be read
     /// * Transport failures interrupt retries and leave the outbox intact
     fn resume(&mut self) -> VayuResult<()> {
-        let Some(name) = self.profile.conversation_contact()? else { return Ok(()) };
+        let active = self.profile.conversation_contact()?;
+        let chats = self.profile.conversations()?;
+        self.out.emit(Update::Chats(chats.clone()));
+        for name in chats {
+            if active.as_ref() == Some(&name) {
+                continue;
+            }
+            match self.profile.contact_mailbox(&name) {
+                Ok(Some(mailbox)) => {
+                    self.retry(&name, mailbox)?;
+                }
+                Ok(None) | Err(Error::ContactKeyChanged | Error::ContactUnverified | Error::InvalidMailboxAddress) => {
+                    self.out
+                        .notice(format!("Retries paused for {}. Check their invitation.", display(&name)))
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let Some(name) = active else { return Ok(()) };
+        self.out.emit(Update::Focus(display(&name)));
         let contact = display(&name);
-        let peer = Peer::Saved(name);
+        let peer = Peer::Saved(name.clone());
         match peer.destination(&self.profile) {
             Ok((_, mailbox)) => {
-                println!("Resumed conversation with {contact}.");
-                self.retry(mailbox)?;
+                self.out.notice(format!("Resumed conversation with {contact}."));
+                self.retry(&name, mailbox)?;
             }
             Err(Error::InvalidMailboxAddress) => {
-                println!("Saved conversation with {contact} paused. No usable mailbox address.");
-                println!("Use /add {contact} with a fresh invitation before sending.");
+                self.out
+                    .notice(format!("Saved conversation with {contact} paused. No usable mailbox address."));
+                self.out
+                    .notice(format!("Use /add {contact} with a fresh invitation before sending."));
             }
             Err(error @ (Error::ContactKeyChanged | Error::ContactUnverified)) => {
-                println!("Saved conversation with {contact} paused. {error}.");
-                println!("Use /add {contact} and check their fingerprint before sending.");
+                self.out.notice(format!("Saved conversation with {contact} paused. {error}."));
+                self.out
+                    .notice(format!("Use /add {contact} and check their fingerprint before sending."));
             }
             Err(error) => return Err(error),
         }
@@ -189,34 +274,65 @@ impl Session {
     fn input(&mut self, line: &str) -> VayuResult<bool> {
         match mem::take(&mut self.prompt) {
             Prompt::Invitation(name) if !line.trim().is_empty() => self.add(name, line)?,
-            Prompt::Fingerprint(name, invitation) if !line.trim().is_empty() => {
-                if !line.trim().eq_ignore_ascii_case(&fingerprint(invitation.public_key())?) {
-                    println!("Fingerprint mismatch. Contact verification was cancelled.");
+            Prompt::Fingerprint(name, invitation, digest, _) if !line.trim().is_empty() => {
+                if !line.trim().eq_ignore_ascii_case(&digest) {
+                    self.out.error("Fingerprint mismatch. Contact verification was cancelled.");
                 } else {
+                    let had_chat = self.profile.conversations()?.contains(&name);
                     self.profile.verify_invitation(&name, &invitation)?;
-                    self.select(name, invitation, "Contact verified");
+                    if had_chat && !self.profile.conversations()?.contains(&name) {
+                        self.out.emit(Update::Retire(display(&name)));
+                        self.out.emit(Update::Chats(self.profile.conversations()?));
+                    }
+                    self.select(name, invitation, "Contact verified")?;
                 }
             }
             Prompt::Reset if line.trim() == "yes" => {
+                if !matches!(self.peer, Some(Peer::Saved(_))) {
+                    return Err(Error::NoActiveConversation);
+                }
                 self.profile.forget_conversation()?;
                 self.peer = None;
-                println!("Local conversation removed. Exchange fresh invitations before starting again.");
+                self.out.emit(Update::Reset);
+                self.out.emit(Update::Chats(self.profile.conversations()?));
             }
             Prompt::Command => match line {
                 "" => {}
                 "/quit" => return Ok(true),
-                "/help" => println!("{HELP}"),
+                "/help" => self.out.emit(Update::Help),
+                "/contacts" => {
+                    let chats = self.profile.conversations()?;
+                    let active = match &self.peer {
+                        Some(Peer::Saved(name) | Peer::Invited(name, _)) => Some(name),
+                        None => None,
+                    };
+                    let rows = self
+                        .profile
+                        .contacts()?
+                        .into_iter()
+                        .map(|(name, status)| output::Contact {
+                            active: active == Some(&name),
+                            saved: chats.contains(&name),
+                            invited: self.invitations.contains_key(&name),
+                            changed: status == ContactStatus::KeyChanged,
+                            name,
+                        })
+                        .collect();
+                    self.out.emit(Update::Contacts(rows));
+                }
+                _ if line.starts_with("/open ") => self.open_chat(line[6..].trim())?,
                 "/share" => self.share()?,
                 "/chat" => self.chat()?,
                 "/retry" => {
                     let peer = self.peer.as_ref().ok_or(Error::NoActiveConversation)?;
-                    let (_, mailbox) = peer.destination(&self.profile)?;
-                    if self.retry(mailbox)? == 0 {
-                        println!("No messages awaiting confirmation.");
+                    let (name, mailbox) = peer.destination(&self.profile)?;
+                    let contact = name.to_owned();
+                    if self.retry(&contact, mailbox)? == 0 {
+                        self.out.notice("No messages awaiting confirmation.");
                     }
                 }
                 "/reset" => self.prompt = Prompt::Reset,
-                "/add" => println!("Usage: /add NAME"),
+                "/add" => self.out.notice("Usage: /add NAME"),
                 _ if line.starts_with("/add ") => {
                     let name = line["/add ".len()..].trim();
                     if name.is_empty() {
@@ -225,10 +341,10 @@ impl Session {
                     self.prompt = Prompt::Invitation(name.to_owned());
                 }
                 _ if line.starts_with("/send ") => self.message(&line["/send ".len()..])?,
-                _ if line.starts_with('/') => println!("Unknown command. Type /help for commands."),
+                _ if line.starts_with('/') => self.out.error("Unknown command. Type /help for commands."),
                 _ => self.message(line)?,
             },
-            _ => println!("Cancelled."),
+            _ => self.out.notice("Cancelled."),
         }
         Ok(false)
     }
@@ -240,8 +356,8 @@ impl Session {
     /// * Profile, key-package or fingerprint errors prevent invitation generation
     fn share(&mut self) -> VayuResult<()> {
         let invitation = Invitation::share(&mut self.profile)?;
-        println!("Invitation: {invitation}");
-        println!("My fingerprint: {}", fingerprint(&self.profile.contact_key()?)?);
+        self.out
+            .emit(Update::Share(invitation, fingerprint(&self.profile.contact_key()?)?));
         Ok(())
     }
 
@@ -263,22 +379,32 @@ impl Session {
             return Err(Error::OwnContactKey);
         }
         if invitation.mailbox_address() == self.profile.mailbox_address() {
-            println!("This invitation points to your own mailbox. Ask for a different invitation.");
+            self.out
+                .error("This invitation points to your own mailbox. Ask for a different invitation.");
             return Ok(());
         }
 
-        println!("Their fingerprint: {}", fingerprint(invitation.public_key())?);
+        let digest = fingerprint(invitation.public_key())?;
+        if matches!(self.out, Output::Plain) {
+            self.out.notice(format!("Their fingerprint: {digest}"));
+        }
         // Record a changed key before prompting, even if the user cancels or quits.
-        match self.profile.check_invitation(&name, &invitation)? {
+        let status = self.profile.check_invitation(&name, &invitation)?;
+        match status {
             ContactStatus::Verified => {
-                self.select(name, invitation, "Contact already verified");
+                self.select(name, invitation, "Contact already verified")?;
                 return Ok(());
             }
-            ContactStatus::Unverified => println!("This contact is unverified."),
-            ContactStatus::KeyChanged => println!("Warning: {}", Error::ContactKeyChanged),
+            ContactStatus::Unverified if matches!(self.out, Output::Plain) => {
+                self.out.notice("This contact is unverified.")
+            }
+            ContactStatus::Unverified => {}
+            ContactStatus::KeyChanged => self.out.error(format!("Warning: {}", Error::ContactKeyChanged)),
         }
-        println!("Compare through a trusted channel before proceeding.");
-        self.prompt = Prompt::Fingerprint(name, invitation);
+        if matches!(self.out, Output::Plain) {
+            self.out.notice("Compare through a trusted channel before proceeding.");
+        }
+        self.prompt = Prompt::Fingerprint(name, invitation, digest, status == ContactStatus::KeyChanged);
         Ok(())
     }
 
@@ -289,9 +415,52 @@ impl Session {
     /// * `name` - Local name for the verified contact
     /// * `invitation` - Validated invitation holding the signed mailbox
     /// * `status` - Status displayed before selecting the peer
-    fn select(&mut self, name: String, invitation: Invitation, status: &str) {
-        println!("{status}. Selected {}.", display(&name));
-        self.peer = Some(Peer::Invited(name, invitation));
+    ///
+    /// #### Errors
+    ///
+    /// * Storage or trust errors prevent opening a chat
+    fn select(&mut self, name: String, invitation: Invitation, status: &str) -> VayuResult<()> {
+        let saved = self.profile.conversations()?.contains(&name);
+        if !saved {
+            self.invitations.insert(name.clone(), invitation);
+        }
+        // Saving a contact in the TUI must not redirect an open conversation.
+        if matches!(self.out, Output::Screen(_))
+            && let Some(Peer::Saved(active) | Peer::Invited(active, _)) = &self.peer
+            && active != &name
+        {
+            self.out.notice(format!(
+                "{status}. Saved {}. Still chatting with {}. Open Contacts (Ctrl+L) to switch.",
+                display(&name),
+                display(active)
+            ));
+            return Ok(());
+        }
+        self.open_chat(&name)?;
+        self.out.notice(format!("{status}. Selected {}.", display(&name)));
+        Ok(())
+    }
+
+    /// ### Switch to a saved group or prepare an invitation for setup
+    ///
+    /// * `name` - Local contact selected with the mouse, keyboard or /open
+    ///
+    /// #### Errors
+    ///
+    /// * Missing chats, trust warnings and storage failures leave the selection unchanged
+    fn open_chat(&mut self, name: &str) -> VayuResult<()> {
+        let peer = if let Some(invitation) = self.invitations.get(name) {
+            let peer = Peer::Invited(name.to_owned(), invitation.clone());
+            peer.destination(&self.profile)?;
+            peer
+        } else {
+            self.profile.select_conversation(name)?;
+            Peer::Saved(name.to_owned())
+        };
+        self.out.emit(Update::Focus(display(name)));
+        self.out.emit(Update::Setup(matches!(peer, Peer::Invited(..))));
+        self.peer = Some(peer);
+        Ok(())
     }
 
     /// ### Create the group and send its Welcome through the relay
@@ -313,7 +482,12 @@ impl Session {
             }
         })?;
         result?;
-        println!("Relay accepted the conversation invitation. Recipient confirmation is unavailable.");
+        self.out.emit(Update::Chats(self.profile.conversations()?));
+        self.invitations.remove(name);
+        self.peer = Some(Peer::Saved(name.to_owned()));
+        self.out.emit(Update::Setup(false));
+        self.out
+            .notice("Relay accepted the conversation invitation. Recipient confirmation is unavailable.");
         Ok(())
     }
 
@@ -331,7 +505,8 @@ impl Session {
             return Ok(());
         }
         if text.len() > MAX_MESSAGE_BYTES {
-            println!("Message is too long (maximum {MAX_MESSAGE_BYTES} UTF-8 bytes).");
+            self.out
+                .error(format!("Message is too long (maximum {MAX_MESSAGE_BYTES} UTF-8 bytes)."));
             return Ok(());
         }
         let peer = self.peer.as_ref().ok_or(Error::NoActiveConversation)?;
@@ -339,10 +514,9 @@ impl Session {
         let pending = self.profile.prepare_message(name, mailbox, text)?;
         let number = pending.number;
         match self.link.forward(mailbox, PayloadKind::Message, &pending.ciphertext) {
-            Ok(Submission::Forwarded) => println!("Relay accepted for forwarding. Message #{number} awaiting receipt."),
-            Ok(Submission::Queued) => {
-                println!("Relay queued the message in memory. Message #{number} awaiting receipt.")
-            }
+            Ok(status) => self
+                .out
+                .emit(Update::Submitted(display(name), number, Some(display(text)), status)),
             Err(error) => {
                 // Keep the exact ciphertext if the response was lost. A definite
                 // refusal must not turn into an unexpected send on the next login.
@@ -359,20 +533,21 @@ impl Session {
     ///
     /// #### Arguments
     ///
+    /// * `name` - Saved conversation owner
     /// * `mailbox` - Verified destination of the saved conversation
     ///
     /// #### Errors
     ///
     /// * Trust or storage errors block the retry
     /// * A socket failure leaves all outstanding messages available on reconnect
-    fn retry(&mut self, mailbox: MailboxAddress) -> VayuResult<usize> {
-        let pending = self.profile.pending_messages(mailbox)?;
+    fn retry(&mut self, name: &str, mailbox: MailboxAddress) -> VayuResult<usize> {
+        let pending = self.profile.pending_for(name, mailbox)?;
         for message in &pending {
             let number = message.number;
             match self.link.forward(mailbox, PayloadKind::Message, &message.ciphertext) {
-                Ok(_) => println!("Retried message #{number}. Awaiting receipt."),
+                Ok(status) => self.out.emit(Update::Submitted(display(name), number, None, status)),
                 Err(error) if self.link.failed() => return Err(error),
-                Err(error) => println!("Could not retry message #{number}. {error}"),
+                Err(error) => self.out.error(format!("Could not retry message. {error}")),
             }
         }
         Ok(pending.len())
@@ -391,19 +566,31 @@ impl Session {
     fn delivery(&mut self, kind: PayloadKind, bytes: &[u8]) -> VayuResult<()> {
         match kind {
             PayloadKind::Welcome => {
-                let (name, _) = self.peer.as_ref().ok_or(Error::ContactUnverified)?.invitation(&self.profile)?;
-                self.profile.join(name, bytes)?;
-                println!("Conversation with {} ready.", display(name));
+                let selected = match &self.peer {
+                    Some(Peer::Invited(name, _)) => Some(name.as_str()),
+                    _ => None,
+                };
+                let pending: Vec<_> = self.invitations.keys().cloned().collect();
+                if pending.is_empty() {
+                    return Err(Error::ContactUnverified);
+                }
+                let name = self.profile.join_pending(bytes, &pending, selected)?;
+                self.invitations.remove(&name);
+                self.out.emit(Update::Chats(self.profile.conversations()?));
+                if selected == Some(&name) {
+                    self.peer = Some(Peer::Saved(name.clone()));
+                    self.out.emit(Update::Setup(false));
+                }
+                self.out.notice(format!("Conversation with {} ready.", display(&name)));
             }
             PayloadKind::Message => {
-                let name = self.profile.conversation_contact()?.ok_or(Error::NoActiveConversation)?;
-                let (text, receipt) = self.profile.receive_with_receipt(bytes)?;
+                let (name, text, receipt) = self.profile.receive_in_chat(bytes)?;
                 if let Some(text) = text {
-                    println!("{}: {}", display(&name), display(&text));
+                    self.out.emit(Update::Received(display(&name), display(&text)));
                 }
                 // A failed receipt cannot undo the profile commit or reject the text.
                 if let Err(error) = self.link.acknowledge(receipt) {
-                    println!("Could not send the receipt. {error}");
+                    self.out.error(format!("Could not send the receipt. {error}"));
                 }
             }
         }

@@ -91,7 +91,7 @@ Each client uses a default profile directory unless I choose another with `--pro
 
 The protected profile uses OpenMLS's SQLite provider with SQLCipher. I keep the relay choice in the same encrypted database. Each profile remembers its own choice. Bell and Watson still need to use the same relay to reach each other. The relay keeps its queue in memory. Restarting it clears the queue and any signed receipts it has kept for senders.
 
-The encrypted database holds the mailbox key pair. Vayu upgrades older profiles (versions 1–3) to version 4 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). Older profiles didn't record which relay they used, so I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
+The encrypted database holds the mailbox key pair. Vayu upgrades older profiles (versions 1–4) to version 5 in one transaction. This keeps any [unconfirmed messages and received identifiers](/docs/project/design/README.md#retrying-a-message). I keep the saved relay choice from version 4. For earlier versions I leave that choice unset until I log in. The existing identity, contacts and conversation stay in place. Older clients can't open the upgraded database. If a saved mailbox key is missing or damaged, Vayu stops instead of quietly giving me a different address.
 
 Old keys must be removed when no longer needed. Encryption does not prevent restoring an old database, so restored profiles will need fresh conversations. Secure deletion remains a limitation. Portable storage and memory-only operation remain optional and will need checks for logs, temporary files, swap and crash dumps.
 
@@ -122,7 +122,7 @@ After the first successful login I save the checked address. Next time I run `va
 | Messaging | Use OpenMLS to create and process key packages, group setup messages and encrypted application messages. |
 | Relay | Check mailbox ownership, forward live messages and return queued messages when the owner reconnects. It has no client private keys. |
 
-Each client owns its profile and OpenMLS state. The terminal session acts on that state in one place, while background threads read terminal input and relay events. This lets the client receive a message while waiting for the user to type. The relay sends a response for each submission, which the client handles separately from incoming messages.
+One session owns the unlocked profile and its OpenMLS state. It handles my commands and incoming messages in order. A separate reader listens to the relay. I can carry on typing while messages arrive because only the interface draws on the screen.
 
 ### Example command-line session
 
@@ -149,17 +149,56 @@ vayu --profile ~/vayu-watson-local --port 7000
 
 The local relay listens on port 7000 by default. If I choose a different port with `--port`, I pass it to all three commands. On first launch the client offers to create the profile and asks for the passphrase twice with echo disabled. It asks once when reopening an existing profile.
 
-Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu2:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
+I can use `vayu --plain` for the original line interface. Both clients run `/share` and exchange their invitation lines. Bell enters `/add Watson` and pastes Watson's invitation. Watson enters `/add Bell` and pastes Bell's invitation. The prompt accepts either the `vayu2:…` token or its full `Invitation:` line. I keep the fingerprint on a separate line. For a new or changed key, I enter the complete fingerprint obtained through a trusted channel when the client prompts for it. The client saves the key only if that fingerprint matches.
 
 Once both clients have added the other contact, Bell runs `/chat`. Watson waits for the client to report that the conversation is ready. Then both can type a message and press Enter. `/help` lists the commands, `/send TEXT` handles messages starting with a slash, and `/quit` closes the client.
 
+### Terminal interface
+
+With the original `>` prompt I had to look back through the terminal to see who I'd selected. When I saw three retries followed by three rejected messages, I couldn't tell which were outgoing and which were incoming.
+
+For [O14](/docs/project/analysis/README.md#objectives-and-success-criteria) I kept the usual `vayu` command and passphrase prompt. Once I've logged in, I use [Ratatui](https://ratatui.rs/) to draw the screen and Crossterm to read keys, clicks, pasted text and changes to the terminal size.
+
+I took the idea of keeping shortcuts next to the actions from looking at [terminal apps](https://ratatui.rs/showcase/apps/). I also liked being able to bring up a list of commands from the keyboard, as in [GitHub's command palette](https://docs.github.com/en/get-started/accessibility/github-command-palette). I can press `Ctrl+K` or click Actions. On a wider screen I can use the shortcuts in the sidebar directly.
+
+```text
+ VAYU                                              Tor connected
+
+ MESSAGES              Watson                            Actions
+   Watson
+ Contacts      Ctrl+L  You  Confirmed
+ QUICK ACTIONS         Are you free tomorrow?
+ Share invite  Ctrl+S
+ Add contact   Ctrl+N  Watson
+ Start chat    Ctrl+G  What time?
+ Retry pending Ctrl+R
+                       To Watson
+                       Around midday.                       Send
+
+ Ctrl+K Actions   Ctrl+P Help   Ctrl+Q Quit
+```
+
+Once I've verified a new contact I can write a draft straight away. The button beside it says Start until the chat is ready. Starting a chat leaves the draft in place. I can check the recipient before I press Send.
+
+I keep the draft separate from the messages above it. A signed receipt changes the status beside the matching message. A rejected incoming message gets a warning of its own. I keep up to 160 entries per chat in memory for this session. When I close Vayu, the protected profile still holds the encrypted messages waiting for confirmation.
+
+I keep the [contact list](/Vayu/src/cli/session/ui/view/contacts.rs) separate from the open chat. I can click Contacts or press `Ctrl+L` to see the names saved in my profile. I can click a saved chat in the sidebar. In Contacts I can type part of a name, then use the arrow keys and Enter. I keep each result linked to its original contact so a click still opens the right chat after filtering. In the line interface I use `/open Watson`. If I've verified someone but haven't started a chat, I can use their invitation until I close Vayu. After that I need a fresh one.
+
+I use a separate input box for the name, invitation and fingerprint so I can press Esc without losing my message. If the key has changed, I keep the warning even if I cancel. I need to check the new fingerprint through a trusted channel before I can send anything to that contact again.
+
+I give each [conversation](/Vayu/src/profile/conversations.rs) its own MLS group. The open chat tells me where to send my next message. When a message arrives, I use its group identifier to find the right conversation. I check the contact's key and let OpenMLS authenticate the message before I put it in that chat or send a receipt.
+
+If I switch to Holmes halfway through writing to Watson, the [draft and cursor](/Vayu/src/cli/session/ui/editor.rs) stay with Watson. I keep them in memory alongside the messages, scroll position and unread count for that chat. Closing Vayu clears them. I also clear them if I reset the chat or replace the contact's key.
+
+If I'm reading older messages, a new reply might take up several lines. I count those lines when I next draw the chat so I can keep my place. I clear the unread count when I reach the latest message. That count stays on my device. The sender's receipt only tells them that my client accepted their message.
+
 ### Reopening a conversation
 
-When I reopen Watson's profile, Vayu proves ownership of his mailbox to the relay again. It then looks up the contact attached to his saved conversation. If Bell's key is still verified and his mailbox address is available, I see `Resumed conversation with Bell.` and can type my reply straight away.
+When I reopen Watson's profile, Vayu proves ownership of his mailbox to the relay again. It then reopens the last chat he selected. If Bell's key is still verified and his mailbox address is available, I see `Resumed conversation with Bell.` and can type my reply straight away.
 
 I only need the single-use key package to start a conversation. Once both clients have joined, their profiles hold the MLS state they need to continue. If Bell sent a message while Watson was offline, it appears in the terminal automatically. Bell can already have closed Vayu by then.
 
-If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes the local conversation, its pending messages and its record of received identifiers. I keep the verified contacts.
+If the contact's key has changed, Vayu pauses sending until I check the fingerprint again. If an older contact only has a signing key saved, I can use `/add` with a fresh invitation to fill in the missing address. Running `/reset` removes only the selected local conversation, its pending messages and its record of received identifiers. I keep the verified contacts.
 
 ### Contact invitation and local message envelope
 
@@ -182,7 +221,7 @@ The relay checks the length and header before allocating space for the payload. 
 
 ### Setting up a conversation
 
-Each profile can hold one active conversation. The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the Welcome against the selected, verified contact. Each client decides which contact to trust.
+The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the sender against the contacts awaiting setup. I reject a Welcome if I can’t match it to exactly one verified contact. Each client decides which contact to trust.
 
 ```mermaid
 sequenceDiagram
@@ -281,11 +320,11 @@ sequenceDiagram
     A->>A: Verify signature and match to a pending message
 ```
 
-Bell's client uses Watson's address and the original login challenge to check the signature itself. It matches the address and message identifier against the ones it saved before sending. Bell first sees `Message #1 awaiting receipt.` and only after those checks does he see `Message #1: recipient confirmed receipt.` I still rely on Watson's client to sign only after processing the message. I can't tell whether Watson read it.
+Bell's client uses Watson's address and the original login challenge to check the signature itself. It matches the address and message identifier against the ones it saved before sending. Bell sees `Awaiting receipt` change to `Confirmed` once those checks pass. I still rely on Watson's client to sign only after processing the message. I can't tell whether Watson read it.
 
 ### Retrying a message
 
-If Bell loses his connection, I want him to be able to reopen Vayu without having to guess which messages to type again. I save up to 64 unconfirmed messages in his encrypted profile. I store the original encrypted bytes and the updated MLS state together so I can retry without encrypting the text a second time. Vayu retries them in order when the verified chat reopens. I can also use `/retry` while it's open.
+If Bell loses his connection, I want him to be able to reopen Vayu without having to guess which messages to type again. I save up to 64 unconfirmed messages in his encrypted profile. I store the original encrypted bytes and the updated MLS state together so I can retry without encrypting the text a second time. On login Vayu retries them in order within each verified chat, including chats in the background. I can also use `/retry` while it's open.
 
 There are two places a receipt can go missing.
 

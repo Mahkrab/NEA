@@ -22,7 +22,7 @@ const TOR_PORT: u16 = 9050;
 const HELP: &str = "Vayu encrypted messenger
 
 Usage:
-  vayu [--profile DIRECTORY] [--tor] [--socks-port PORT | --port PORT]
+  vayu [--plain] [--profile DIRECTORY] [--tor] [--socks-port PORT | --port PORT]
 
 The client creates or opens its default profile and prompts for a hidden passphrase.
 Use --profile DIRECTORY for a separate identity.
@@ -32,7 +32,7 @@ For local tests use a separate profile and --port PORT without Tor options.
 
 Unlocking a profile resumes its saved chat when the contact has a verified mailbox.
 Reconnecting collects waiting messages automatically. Both clients must be online to start a chat.
-Once connected, type /help for commands.
+Use Ctrl+K for actions, Ctrl+L for contacts, Ctrl+Q to quit, or --plain for a line-by-line session.
 ";
 
 type Result<T> = std::result::Result<T, CliError>;
@@ -97,6 +97,7 @@ impl From<io::Error> for CliError {
 /// * Profile, relay or terminal errors prevent startup
 pub(super) fn run() -> Result<()> {
     let mut arguments = env::args_os().skip(1);
+    let mut plain = false;
     let mut tor = false;
     let mut profile = None;
     let mut port = None;
@@ -107,6 +108,7 @@ pub(super) fn run() -> Result<()> {
                 print!("{HELP}");
                 return Ok(());
             }
+            Some("--plain") if !plain => plain = true,
             Some("relay") => return Err(CliError::RelayMoved),
             Some("--profile") if profile.is_none() => {
                 let directory = arguments.next().ok_or(CliError::Usage)?;
@@ -143,14 +145,17 @@ pub(super) fn run() -> Result<()> {
         return Err(CliError::RelayRequired);
     }
     let Some(profile) = open_profile(&directory)? else { return Ok(()) };
+    let plain = plain || !io::stdout().is_terminal() || env::var_os("TERM").is_some_and(|term| term == "dumb");
     let connection = if let Some(port) = port {
-        let connection = RelayConnection::connect(port, &profile).map_err(CliError::ConnectRelay)?;
-        println!("Connected to local relay. Type /help for commands.");
-        connection
+        RelayConnection::connect(port, &profile).map_err(CliError::ConnectRelay)?
     } else {
         connect_remote(&profile, tor, first_address, socks_port.unwrap_or(TOR_PORT))?
     };
-    session::run(profile, connection)
+    if plain {
+        let route = if port.is_some() { "local relay" } else { "relay through Tor" };
+        println!("Connected to {route}. Type /help for commands.");
+    }
+    session::run(profile, connection, plain, port.is_none())
 }
 
 /// ### Reuse the encrypted address or finish explicit Tor setup
@@ -181,9 +186,7 @@ fn connect_remote(
         (None, None) => return Err(CliError::RelayRequired),
     };
     println!("Connecting through Tor...");
-    let connection = RelayConnection::connect_onion(&address, socks_port, profile).map_err(CliError::ConnectRelay)?;
-    println!("Connected to relay through Tor. Type /help for commands.");
-    Ok(connection)
+    RelayConnection::connect_onion(&address, socks_port, profile).map_err(CliError::ConnectRelay)
 }
 
 /// ### Read the full onion hostname without echoing it or putting it in shell history

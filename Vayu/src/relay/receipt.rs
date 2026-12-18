@@ -50,9 +50,21 @@ impl Profile {
     /// * Any [`Profile::receive`] failure, including authentication or commit failure,
     ///   returns neither the message text nor a receipt
     pub fn receive_with_receipt(&mut self, ciphertext: &[u8]) -> Result<(Option<String>, Receipt<'_>)> {
+        let (_, text, receipt) = self.receive_in_chat(ciphertext)?;
+        Ok((text, receipt))
+    }
+
+    /// ### Return the authenticated chat alongside its message and receipt
+    ///
+    /// * `ciphertext` - Original encrypted application bytes
+    ///
+    /// #### Errors
+    ///
+    /// * Unknown groups, failed authentication or a failed commit produce no receipt
+    pub fn receive_in_chat(&mut self, ciphertext: &[u8]) -> Result<(String, Option<String>, Receipt<'_>)> {
         let id = MessageId::from_ciphertext(ciphertext);
-        let text = self.receive_once(id, ciphertext)?;
-        Ok((text, Receipt { profile: self, id }))
+        let (name, text) = self.receive_once(id, ciphertext)?;
+        Ok((name, text, Receipt { profile: self, id }))
     }
 }
 

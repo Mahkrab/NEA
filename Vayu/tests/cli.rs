@@ -89,6 +89,8 @@ mod terminal {
     mod outage;
     #[cfg(feature = "sqlcipher")]
     mod resume;
+    #[cfg(feature = "sqlcipher")]
+    mod screen;
 
     use std::{
         io::{Read, Write},
@@ -253,7 +255,7 @@ mod terminal {
         /// * `path` - Profile directory
         /// * `port` - Relay port
         fn client(path: &Path, port: &str) -> Self {
-            Self::start(VAYU, &["--profile", path.to_str().unwrap(), "--port", port])
+            Self::start(VAYU, &["--plain", "--profile", path.to_str().unwrap(), "--port", port])
         }
 
         #[cfg(feature = "sqlcipher")]

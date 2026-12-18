@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Error, Result};
 
-use super::{Profile, MailboxAddress, conversation_contact, load_client};
+use super::{Profile, MailboxAddress, conversations};
 pub(super) use invitations::{contact_mailbox, remember_mailbox};
 
 /// ### Trust state of a given contact key
@@ -55,6 +55,24 @@ pub fn fingerprint(public_key: &[u8]) -> Result<String> {
 
 /// ### Manage verified contacts in a profile
 impl Profile {
+    /// ### List saved names and key warnings without exporting the keys
+    ///
+    /// The list is for display only. Sending still checks the current pin and mailbox.
+    ///
+    /// #### Errors
+    ///
+    /// * [`Error::Database`] if any contact record cannot be read
+    pub fn contacts(&self) -> Result<Vec<(String, ContactStatus)>> {
+        let mut query = self
+            .connection
+            .prepare("SELECT name, needs_verification FROM contacts ORDER BY name COLLATE NOCASE, name")?;
+        let rows = query.query_map([], |row| {
+            let status = if row.get::<_, bool>(1)? { ContactStatus::KeyChanged } else { ContactStatus::Verified };
+            Ok((row.get(0)?, status))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// ### Read a trusted contact pin without changing verification state
     ///
     /// Returns [`Error::ContactUnverified`] for a missing pin and
@@ -113,11 +131,8 @@ impl Profile {
             return Err(Error::OwnContactKey);
         }
         self.update(|db| {
-            if contact_record(db, name)?.is_some_and(|(pinned, _)| pinned != public_key)
-                && conversation_contact(db)?.as_deref() == Some(name)
-            {
-                load_client(db)?.forget_group()?;
-                db.execute("UPDATE profile SET group_id = NULL, contact_name = NULL WHERE singleton = 1", [])?;
+            if contact_record(db, name)?.is_some_and(|(pinned, _)| pinned != public_key) {
+                conversations::remove(db, name)?;
             }
             db.execute(
                 "INSERT INTO contacts (name, public_key, needs_verification) VALUES (?1, ?2, 0)

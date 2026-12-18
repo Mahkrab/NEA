@@ -25,6 +25,7 @@ fn original_schema(profile: Profile) -> Result<()> {
          DROP TRIGGER retire_deliveries;
          DROP TABLE outbox;
          DROP TABLE received;
+         DROP TABLE conversations;
          DROP TABLE mailbox;
          ALTER TABLE contacts DROP COLUMN mailbox;
          PRAGMA user_version = 1;",

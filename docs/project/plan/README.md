@@ -38,7 +38,17 @@ I want Bell and Watson to carry on the same chat from different networks without
 - Phase 4: Check [O12](/docs/project/analysis/README.md#objectives-and-success-criteria) by stopping Tor before login and during a chat. Try sending, reopening and retrying. Check that Vayu reports the failure and makes no direct connection or local DNS request.
 - Phase 5: Check [O11](/docs/project/analysis/README.md#objectives-and-success-criteria) with Bell and Watson on separate networks. Have Bell send a message and close Vayu, then let Watson collect it later. Check that Bell gets the receipt when he returns. Inspect the relay's connections, message fields and logs for either client's originating IP address.
 
-### Milestone 5: Distributed relay network (optional)
+### Milestone 5: Terminal interface and conversation management
+
+I want to be able to add Watson and Holmes, move between their chats and always see who I'm writing to. I should be able to use the [terminal interface](/docs/project/design/README.md#terminal-interface) with a mouse or keyboard.
+
+- Phase 1: Open a full-screen terminal interface after login. Keep the current chat working and separate incoming messages, delivery updates and errors from the text I'm typing.
+- Phase 2: Add a contact list and guide both people through exchanging invitations, verifying fingerprints and starting a chat. Let me cancel without changing the open chat.
+- Phase 3: Support several one-to-one chats in a profile. Keep the existing chat and pending messages when upgrading. Check that messages, retries and receipts reach the right conversation even when another is open.
+- Phase 4: Keep a draft and scroll position for each chat during the session. Show unread messages and make it easy to find a chat, edit a message before sending and see who will receive it.
+- Phase 5: Check [O14](/docs/project/analysis/README.md#objectives-and-success-criteria) with two contacts. Switch chats mid-draft, receive a message while typing, resize the terminal and reconnect. Check who receives each message and how its delivery status changes. Fix any problems and repeat the checks.
+
+### Milestone 6: Distributed relay network (optional)
 
 Explore whether messages can be made available through more than one relay.
 
@@ -47,7 +57,7 @@ Explore whether messages can be made available through more than one relay.
 - Phase 3: Test delivery and failure handling.
 - Phase 4: Evaluate the privacy and complexity trade-offs.
 
-### Milestone 6: De-reliance on librarys (optional)
+### Milestone 7: De-reliance on librarys (optional)
 
 Explore a smaller reliance on libraries without replacing established cryptography with my own.
 
@@ -56,7 +66,7 @@ Explore a smaller reliance on libraries without replacing established cryptograp
 - Phase 3: Implement and compare it with the existing component.
 - Phase 4: Test and evaluate the trade-offs.
 
-### Milestone 7: Portable storage (optional)
+### Milestone 8: Portable storage (optional)
 
 Investigate running Vayu with its profile on removable storage.
 
@@ -65,7 +75,7 @@ Investigate running Vayu with its profile on removable storage.
 - Phase 3: Check temporary files, logs and operating system writes.
 - Phase 4: Test portability and document remaining traces.
 
-### Milestone 8: Direct peer messaging (optional)
+### Milestone 9: Direct peer messaging (optional)
 
 Explore direct delivery between connected clients.
 
