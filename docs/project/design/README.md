@@ -27,7 +27,7 @@ flowchart LR
 
 The relay sees both mailbox addresses and the encrypted bytes. It works out the [message identifier](/docs/project/design/README.md#confirming-receipt) from those bytes and keeps track of expiry itself. Private keys and readable messages stay on the clients.
 
-Clients create their keys locally. I save each verified contact's [mailbox address](/docs/project/design/README.md#mailbox-addresses) alongside their local name. The relay uses that address to find the contact’s current connection.
+Clients create their keys locally. I save each verified contact's [mailbox address](/docs/project/design/README.md#mailbox-addresses) alongside their local name. The relay uses that address to find the contact's current connection.
 
 I compare contact key fingerprints through a trusted channel outside the relay. The client warns if an invitation uses a different key for a contact I have already verified.
 
@@ -39,7 +39,7 @@ my initial design is to reach the relay through a Tor onion service and prevent 
 
 Messages will be encrypted and decrypted by clients. Remote connections will use an authenticated encrypted transport. I will verify the configured onion, mmmm onions, service address. Any additional TLS layer will verify its certificate. I will use established libraries, secure randomness and authenticated encryption, rejecting invalid messages without falling back to readable text.
 
-My initial choice is **Messaging Layer Security (MLS)** through [OpenMLS](https://docs.rs/openmls/0.9.0/openmls/) for twoclient conversations. MLS is a documented messaging standard that supports starting a conversation when a recipient is offline. OpenMLS provides a Rust implementation, so I can use an established protocol while focusing on Vayu’s client and relay.
+My initial choice is **Messaging Layer Security (MLS)** through [OpenMLS](https://docs.rs/openmls/0.9.0/openmls/) for twoclient conversations. MLS is a documented messaging standard that supports starting a conversation when a recipient is offline. OpenMLS provides a Rust implementation, so I can use an established protocol while focusing on Vayu's client and relay.
 
 Identities will use signing keys and credentials containing opaque identifiers. Contacts will pin verified keys. Public [key packages](https://book.openmls.tech/user_manual/create_key_package.html) allow offline conversation setup; their private parts (ha funny) stay on the recipient's device.
 
@@ -221,7 +221,7 @@ The relay checks the length and header before allocating space for the payload. 
 
 ### Setting up a conversation
 
-The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the sender against the contacts awaiting setup. I reject a Welcome if I can’t match it to exactly one verified contact. Each client decides which contact to trust.
+The sender creates an MLS group, adds the recipient using the verified key package and sends the resulting Welcome through the relay. The recipient uses their private key-package material to join and checks the sender against the contacts awaiting setup. I reject a Welcome if I can't match it to exactly one verified contact. Each client decides which contact to trust.
 
 ```mermaid
 sequenceDiagram
@@ -248,7 +248,7 @@ Each time Bell sends a message, Vayu checks that Watson is still verified, reads
 
 I still need both clients online for `/chat` so Watson can join straight away. Once they have a chat, the relay [queues each message](/docs/project/design/README.md#offline-delivery) before trying to forward it. Even when Watson is online, he could lose his connection just as the relay writes to his socket.
 
-The receiving client checks the destination matches its own mailbox and the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. The relay tells Bell whether it wrote to Watson’s socket or put the message in the queue. Neither reply tells Bell that Watson’s client processed the message.
+The receiving client checks the destination matches its own mailbox and the message belongs to the expected conversation, lets OpenMLS authenticate and decrypt it, and only displays text after successful processing. A reply follows the same path in the other direction. The relay tells Bell whether it wrote to Watson's socket or put the message in the queue. Neither reply tells Bell that Watson's client processed the message.
 
 ### Errors and stored state
 

@@ -6,9 +6,7 @@ I am building Vayu as an encrypted, delay-tolerant messenger, with journalists, 
 
 ### Historical background
 
-The need to protect a message has been a staple of human communication for centuries, the issues of privacy and security have existed long before the concept of computers, and the internet, and have only become more complex and prevelant with the rise of digital communication. 
-
-The ideas of the "right to privacy", and the continued development of encryption and secure communication methods have been a constant struggle between those who wish to protect their communications, and those who witsh to intercept.
+The need to protect a message The ideas of the "right to privacy", and the continued development of encryption and secure communication methods have been a constant struggle between those who wish to protect their communications, and those who witsh to intercept.
 
 The earliest known use of encryption was in the 600BC. It worked by reversing the alphabet, so the first letter swaps with the last, the second with the second to last, and so on. In Hebrew, this pairs Aleph (A), and Beth (B), with Shin (Sh), giving the cipher its name "Atbash". Historically it is most famous for its use in the biblical book of jeremiah, where it was used to disguise the names of Babylonian kings. 
 
@@ -66,7 +64,7 @@ Signal is a useful comparison because it combines encrypted messageing with clea
 
 Signal lets users compare a  [safety number](https://support.signal.org/hc/en-us/articles/360007060632-What-is-a-safety-number-and-why-do-I-see-that-it-changed) with a contact, ideally in person or through another trusted channel. It warns when the number changes, and a previously verified number must be approved again before sending a new message. A matching number helps check the connection to a contact, but it does not by itself prove that the person is who they claim to be. For Vayu, I will use this as a reason to show contact fingerprints, record whether they have been verified and warn about a changed key. Users will need a trusted way to compare keys.
 
-Signal also distinguishes [sent, delivered and read](https://support.signal.org/hc/en-us/articles/360007320751-How-do-I-know-if-my-message-was-delivered-or-read) messages. A sent message has reached the service, whearas delivery means it has reached the recipients device; A read receipt depends on the users settings. Signal temporarily [queues encrypted messages](https://support.signal.org/hc/en-us/articles/5532268300186-Disappairing-Messages-with-a-Linked-Device) for offline devices. This distinction matters for Vayu because the recipient may be offline when the sender connects. The sender needs to know whether the relay has accepted the message and whether the recipient’s client has since confirmed receipt.v
+Signal also distinguishes [sent, delivered and read](https://support.signal.org/hc/en-us/articles/360007320751-How-do-I-know-if-my-message-was-delivered-or-read) messages. A sent message has reached the service, whearas delivery means it has reached the recipients device; A read receipt depends on the users settings. Signal temporarily [queues encrypted messages](https://support.signal.org/hc/en-us/articles/5532268300186-Disappairing-Messages-with-a-Linked-Device) for offline devices. This distinction matters for Vayu because the recipient may be offline when the sender connects. The sender needs to know whether the relay has accepted the message and whether the recipient's client has since confirmed receipt.v
 
 ### Briar 
 

@@ -252,7 +252,7 @@ impl Profile {
         })?
     }
 
-    /// ### Join a verified contact’s conversation
+    /// ### Join a verified contact's conversation
     ///
     /// A rejected Welcome rolls back any package consumption. An accepted Welcome
     /// consumes the private material for the one-time key package.

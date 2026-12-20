@@ -58,7 +58,7 @@ pub enum RelayEvent {
     Accepted,
     /// The relay retained the message because live forwarding was unavailable.
     Queued,
-    /// A signed receipt to match against the sender’s pending messages.
+    /// A signed receipt to match against the sender's pending messages.
     Confirmed(Confirmation),
     /// A waiting or live payload addressed to this connection.
     Delivery {

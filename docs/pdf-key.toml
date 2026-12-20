@@ -13,3 +13,7 @@ files = [
   "project/development/milestones/05/README.md",
   "project/testing/README.md",
 ]
+
+# The files above preserve the Markdown report. Typst owns its chapter order.
+[submission]
+entry = "submission/main.typ"
