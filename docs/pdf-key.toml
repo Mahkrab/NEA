@@ -1,19 +1,4 @@
-# Paths are relative to docs/. Their order here is their order in NEA.pdf.
-# Add completed evidence as the project develops; plans remain labelled as plans.
-files = [
-  "project/analysis/README.md",
-  "project/infastructure/git/README.md",
-  "project/infastructure/rust/README.md",
-  "project/design/README.md",
-  "project/plan/README.md",
-  "project/development/milestones/01/README.md",
-  "project/development/milestones/02/README.md",
-  "project/development/milestones/03/README.md",
-  "project/development/milestones/04/README.md",
-  "project/development/milestones/05/README.md",
-  "project/testing/README.md",
-]
-
-# The files above preserve the Markdown report. Typst owns its chapter order.
+# Paths are relative to docs/. Chapter order is set in main.typ.
+# Analysis includes chapters/existing-systems.typ for the service diagrams.
 [submission]
 entry = "submission/main.typ"

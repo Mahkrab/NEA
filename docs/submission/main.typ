@@ -35,6 +35,4 @@
 #pagebreak()
 #include "chapters/analysis.typ"
 #pagebreak()
-#include "chapters/design.typ"
-#pagebreak()
 #include "references.typ"

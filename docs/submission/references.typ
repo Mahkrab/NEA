@@ -7,47 +7,50 @@
     [#label(str(n)) #labelled(n)],
     [#sans(publisher, weight: "bold") #h(3pt) #link(url, text(fill: teal, title))])
 ]
-#sub[Historical background]
-#source(1, "Encyclopedia of the Bible", "Atbash · Jeremiah 51:41", "https://www.biblegateway.com/resources/encyclopedia-of-the-bible/Atbash")
-#source(2, "Suetonius", "The Life of Julius Caesar · 56", "https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Suetonius/12Caesars/Julius%2A.html#56")
-#source(3, "National Cryptologic Museum", "World War 2 · Enigma", "https://www.nsa.gov/History/National-Cryptologic-Museum/Exhibits-Artifacts/Exhibit-View/Article/2719176/world-war-2-enigma/")
-#source(4, "GCHQ", "The Pyry Forest Meeting · July 1939", "https://www.gchq.gov.uk/information/the-pyry-forest-meeting")
-#source(5, "GCHQ", "Alan Turing and the Polish contribution to work on Enigma", "https://www.gchq.gov.uk/person/alan-turing")
-#source(6, "Rivest, Shamir and Adleman", "A Method for Obtaining Digital Signatures and Public-key Cryptosystems · MIT-LCS-TM-082, April 1977", "https://dspace.mit.edu/entities/publication/a2e09fea-6f05-48a5-9ce9-5073dfcde567")
-#source(7, "Internet Hall of Fame", "Official biography of Philip Zimmermann", "https://www.internethalloffame.org/official-biography-philip-zimmermann/")
-#source(8, "Phil Zimmermann", "Why I Wrote PGP · From the PGP user’s guide", "https://www.philzimmermann.com/EN/essays/WhyIWrotePGP.html")
-#sub[Existing services]
-#source(9, "Signal Support", "Register a phone number", "https://support.signal.org/hc/en-us/articles/360007318691-Register-a-phone-number")
-#source(10, "Signal Support", "What is a safety number and why do I see that it changed?", "https://support.signal.org/hc/en-us/articles/360007060632-What-is-a-safety-number-and-why-do-I-see-that-it-changed")
-#source(11, "WhatsApp Help Center", "How to verify your number by SMS", "https://faq.whatsapp.com/424583226816348")
-#source(12, "WhatsApp", "Fighting Spyware · Default message encryption", "https://about.fb.com/news/2026/06/fighting-spyware-an-update-from-whatsapp/")
+#sub[Background]
+#source(1, "Library of Congress", "Alexander Graham Bell Family Papers · March 1876", "https://www.loc.gov/collections/alexander-graham-bell-papers/articles-and-essays/timeline/1870-to-1879/")
+#source(2, "NASA", "Delay/Disruption Tolerant Networking · Store and forward", "https://www.nasa.gov/reference/delay-disruption-tolerant-networking-overview/")
+#source(3, "Encyclopedia of the Bible", "Atbash · Jeremiah 51:41", "https://www.biblegateway.com/resources/encyclopedia-of-the-bible/Atbash")
+#source(4, "National Cryptologic Museum", "World War 2 · Enigma", "https://www.nsa.gov/History/National-Cryptologic-Museum/Exhibits-Artifacts/Exhibit-View/Article/2719176/world-war-2-enigma/")
+#source(5, "Rivest, Shamir and Adleman", "A Method for Obtaining Digital Signatures and Public-key Cryptosystems · MIT-LCS-TM-082, April 1977", "https://dspace.mit.edu/entities/publication/a2e09fea-6f05-48a5-9ce9-5073dfcde567")
+#source(6, "Internet Hall of Fame", "Official biography of Philip Zimmermann", "https://www.internethalloffame.org/official-biography-philip-zimmermann/")
+#source(7, "Phil Zimmermann", "Why I Wrote PGP · From the PGP user’s guide", "https://www.philzimmermann.com/EN/essays/WhyIWrotePGP.html")
+#sub[Contact and delivery]
+#source(8, "SecureDrop", "How to submit · Codenames, messages and replies", "https://docs.securedrop.org/en/stable/source/how_to_submit.html")
+#source(9, "SecureDrop", "What is SecureDrop? · Workstations and document transfer", "https://docs.securedrop.org/en/stable/what_is_securedrop.html")
+#source(10, "SecureDrop", "Frequently asked questions · Server memory and encryption", "https://docs.securedrop.org/en/latest/appendices/faq.html")
+#source(11, "GlobaLeaks", "Reporting · Access codes and follow-up", "https://docs.globaleaks.org/en/stable/reporting/reporting.html")
+#source(12, "GlobaLeaks", "Encryption protocol · Report keys, file encryption and recovery", "https://docs.globaleaks.org/en/stable/technical/security/encryption-protocol.html")
 #source(13, "Briar", "Briar User Manual · Adding contacts", "https://briarproject.org/manual/")
-#source(14, "Briar", "Briar Mailbox released to improve connectivity", "https://www.briarproject.org/news/2023-briar-mailbox-released/")
-#source(15, "Session", "Session lightpaper · Account IDs and message storage", "https://getsession.org/litepaper/pdf")
-#source(16, "Session", "Introducing the Session Network Page · Swarms", "https://www.getsession.org/blog/introducing-the-session-network-page")
-#source(17, "SecureDrop", "Frequently asked questions · Server memory and encryption", "https://docs.securedrop.org/en/latest/appendices/faq.html")
-#source(18, "SecureDrop", "Using the Journalist Workstation · Replies to sources", "https://docs.securedrop.org/en/stable/journalist/workstation.html")
-#source(19, "GlobaLeaks", "Reporting · Access codes and follow-up", "https://docs.globaleaks.org/en/stable/reporting/reporting.html")
+#source(14, "Signal Support", "What is a safety number and why do I see that it changed?", "https://support.signal.org/hc/en-us/articles/360007060632-What-is-a-safety-number-and-why-do-I-see-that-it-changed")
+#source(15, "Signal Support", "Register a phone number", "https://support.signal.org/hc/en-us/articles/360007318691-Register-a-phone-number")
+#source(16, "Signal Support", "Phone number privacy and usernames", "https://support.signal.org/hc/en-us/articles/6712070553754-Phone-Number-Privacy-and-Usernames")
+#source(17, "Signal", "Grand jury subpoena for Signal user data · District of Columbia", "https://signal.org/bigbrother/district-of-columbia-2/")
+#source(18, "Signal Support", "How do I know if my message was delivered or read?", "https://support.signal.org/hc/en-us/articles/360007320751-How-do-I-know-if-my-message-was-delivered-or-read")
+#source(19, "Signal", "A Synchronized Start for Linked Devices · Device mailboxes", "https://signal.org/blog/a-synchronized-start-for-linked-devices/")
+#source(20, "Session", "Where are my messages being stored?", "https://sessionapp.zendesk.com/hc/en-us/articles/4439131088665-Where-are-my-messages-being-stored")
 #pagebreak()
 #sans([References continued], weight: "bold", size: 22pt)
-#sub[Contact verification and storage]
-#source(20, "Briar", "Briar 1.2 · Exchanging contact links", "https://briarproject.org/news/2019-briar-1.2-released-remote-contacts/")
-#source(21, "Signal Support", "How do I know if my message was delivered or read?", "https://support.signal.org/hc/en-us/articles/360007320751-How-do-I-know-if-my-message-was-delivered-or-read")
-#source(22, "Signal Support", "Disappearing Messages with a Linked Device", "https://support.signal.org/hc/en-us/articles/5532268300186-Disappearing-Messages-with-a-Linked-Device")
-#source(23, "Briar", "Quick Start Guide · Accounts and connectivity", "https://briarproject.org/quick-start/")
-#source(24, "Briar", "Briar 1.4 · Transfer via SD cards and USB sticks", "https://www.briarproject.org/news/2021-briar-1.4-released/")
-#sub[Protocol and storage documentation]
-#source(25, "Tor Project", "Set up your onion service · Forwarding to a local port", "https://community.torproject.org/onion-services/setup/")
-#source(26, "Tor Project", "Encoding onion addresses · Version and checksum", "https://spec.torproject.org/rend-spec/encoding-onion-addresses.html")
-#source(27, "IETF · RFC 1928", "SOCKS Protocol Version 5 · Requests and replies, §§ 4–6", "https://www.rfc-editor.org/rfc/rfc1928.html")
-#source(28, "Zetetic", "SQLCipher · Full database encryption for SQLite", "https://www.zetetic.net/sqlcipher/")
-#source(29, "IETF · RFC 9420", "The Messaging Layer Security (MLS) Protocol · Key packages and joining a group, §§ 10 and 12", "https://www.rfc-editor.org/rfc/rfc9420.html")
-
-#sub[Project evidence]
-The design describes Vayu at revision `de3fcfa`. The source references below start inside the Vayu folder.
-
-#note[*Profile and contact model*  /  `src/profile/store.rs`, `src/profile/mailbox.rs` and `src/profile/conversations.rs`. The query in section 2.2 comes from `pending_for` in `src/profile/delivery.rs`.]
-
-#note[*Relay and delivery*  /  `src/relay/frame.rs`, `login.rs`, `server.rs`, `queue.rs`, `receipt.rs` and `confirmations.rs` in the same directory.]
-
-#note[*Interface*  /  Figure 7 reproduces the terminal cells captured during the three-client workflow in `tests/terminal/screen.rs`. The capture used a separate copy of the test with the application source unchanged.]
+#sub[Messaging protocols and clients]
+#source(21, "Signal", "PQXDH · Publishing prekeys and sending the first message", "https://signal.org/docs/specifications/pqxdh/")
+#source(22, "Signal", "The Double Ratchet Algorithm · §§2.2 and 2.6", "https://signal.org/docs/specifications/doubleratchet/")
+#source(23, "Signal", "Signal Protocol and Post-Quantum Ratchets", "https://signal.org/blog/spqr/")
+#source(24, "Signal", "libsignal · Rust implementations and language bindings", "https://github.com/signalapp/libsignal/tree/8e12b1526f34313ca1d5a59dcea355e47caecde8")
+#source(25, "Meta Engineering", "How WhatsApp enables multi-device capability", "https://engineering.fb.com/2021/07/14/security/whatsapp-multi-device/")
+#source(26, "Briar", "How it works · Transports and local storage", "https://www.briarproject.org/how-it-works/")
+#source(27, "Briar", "Bramble protocol stack · Synchronisation records", "https://code.briarproject.org/briar/briar/-/wikis/A-Quick-Overview-of-the-Protocol-Stack/diff?version_id=1975373785f10e934c87651f13377f9a9d516572&w=0")
+#source(28, "Briar", "Bramble · DuplexOutgoingSession.java", "https://code.briarproject.org/briar/briar/-/blob/master/bramble-core/src/main/java/org/briarproject/bramble/sync/DuplexOutgoingSession.java")
+#source(29, "Briar", "Briar Mailbox released to improve connectivity", "https://www.briarproject.org/news/2023-briar-mailbox-released/")
+#source(30, "Session", "Session lightpaper · Account IDs and message storage", "https://getsession.org/litepaper/pdf")
+#source(31, "Session", "Introducing the Session Network Page · Swarms", "https://www.getsession.org/blog/introducing-the-session-network-page")
+#source(32, "Session Foundation", "Session Desktop · Architecture, storage and message handling", "https://github.com/session-foundation/session-desktop/blob/eb26b84238fc7087dfb5035ad2ce00c9a66de4cc/ARCHITECTURE.md")
+#source(33, "Session Foundation", "Session Protocol · One-to-one messaging", "https://github.com/session-foundation/session-docs/blob/69ed3ae1813a26e4dac7643727d724c25c31757a/session-network/session-protocol/README.md")
+#sub[Network privacy and cryptography]
+#source(34, "Tor Project", "How do Onion Services work? · Introduction and rendezvous", "https://community.torproject.org/onion-services/overview/")
+#source(35, "IETF", "RFC 9420 · Messaging Layer Security, §§2, 10–12, 16 and 17", "https://www.rfc-editor.org/rfc/rfc9420.html")
+#source(36, "OpenMLS", "The OpenMLS Book · Key packages and private keys", "https://book.openmls.tech/user_manual/create_key_package.html")
+#source(37, "OpenMLS", "The OpenMLS Book · Persistence of group data", "https://book.openmls.tech/user_manual/persistence.html")
+#source(38, "IETF", "RFC 5116 · Authenticated encryption and decryption, §2", "https://www.rfc-editor.org/rfc/rfc5116.html#section-2")
+#source(39, "IETF", "RFC 4252 · SSH public key authentication, §7", "https://www.rfc-editor.org/rfc/rfc4252.html#section-7")
+#source(40, "IETF", "RFC 8709 · Ed25519 and Ed448 for SSH, §§1–3", "https://www.rfc-editor.org/rfc/rfc8709.html")
+#source(41, "OpenMLS", "The OpenMLS Book · Creating application messages", "https://book.openmls.tech/user_manual/application_messages.html")

@@ -9,8 +9,6 @@
 #let sub(s) = block(above: 23pt, below: 12pt, sticky: true, sans(s, size: 14pt, weight: "bold"))
 #let intro(body) = block(above: 0pt, below: 21pt)[#set par(leading: .68em)
   #text(size: 14pt, fill: ink, body)]
-#let note(body) = block(above: 12pt, below: 14pt)[#set par(leading: 5pt)
-  #sans(body, size: 9.5pt, color: grey)]
 
 #let chapter(title) = heading(level: 1, title)
 #let section(title) = heading(level: 2, title)
@@ -38,7 +36,7 @@
 ]
 #let fig(caption, body) = figure(body, kind: image, caption: caption, gap: 10pt)
 #let report(body) = {
-  set document(title: "Vayu — An encrypted, delay-tolerant messenger", description: "A-level Computer Science • Analysis and documented design")
+  set document(title: "Vayu — An encrypted, delay-tolerant messenger", description: "A-level Computer Science • Non-exam assessment")
   set text(font: "Libertinus Serif", fill: ink, size: 11.8pt, lang: "en", region: "GB", hyphenate: false)
   set par(leading: .68em, spacing: .95em)
   set heading(numbering: "1.1")
@@ -60,10 +58,7 @@
       #sans([*Vayu*]) #h(1fr) #sans([Computer Science  /  7517], color: grey, size: 9pt)
       #v(-5pt)#rule
     ], footer: context if counter(page).get().first() > 1 [
-      #rule #v(-3pt)
-      #let chapters = query(selector(heading.where(level: 1)).before(here()))
-      #sans(if chapters.len() == 0 [Contents] else {chapters.last().body}, color: grey, size: 9pt)
-      #h(1fr)#sans(counter(page).display(n => if n < 10 { "0" + str(n) } else { str(n) }), weight: "bold")
+      #align(right, sans(counter(page).display(n => if n < 10 {"0" + str(n)} else {str(n)}), weight: "bold"))
     ])
   body
 }
